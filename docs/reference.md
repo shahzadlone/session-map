@@ -2,6 +2,8 @@
 
 [Back to Session Map](../README.md)
 
+For why portable routes and machine-local approvals are separate, see the [original design contract](design/original-contract.md). This reference describes what ships today.
+
 Run `session-map` in an existing Herdr pane or a normal Linux terminal. The picker uses that terminal; it does not create another pane, start a multiplexer, or need access to a Herdr socket. Selecting a Bay project replaces the picker with `bay open --id PROJECT`. Selecting **LOCAL UNCONFINED** runs a machine-authorized program as your host user. A local-only map works without a Bay executable, service, or VM.
 
 ## Install
