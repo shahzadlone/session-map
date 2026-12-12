@@ -1,0 +1,11 @@
+# Checkpoint status
+
+`session-map checkpoint ENTRY [--json]` reads the **local Bay controller's autosave journal** for the selected Bay leaf. Use the entry ID from the map, not a project name or Git URL. This is a status request, not a checkpoint, upload, restore, retry, remote query, or guest command. It works with a stopped project. A remote peer binding does not change which controller is queried.
+
+- **Last autosave push** is the last push Bay recorded as confirmed. It identifies the bundle by an abbreviated SHA-256. An earlier confirmation is retained even when the latest capture was never sent or its publication is uncertain. No confirmation recorded is not proof that nothing reached the remote.
+- **Local checkpoint** is the latest *recorded* autosave sequence and bundle. This does not verify that the bundle is still on disk or the remote ref still exists. `never-captured` means no autosave was recorded; it says nothing about manual checkpoints, other hosts, or other backups.
+- **Publication** concerns only that local capture. `local-only` and `strict-off` mean it was not sent; strict-off did not queue an upload. `not-attempted` means no push intent was recorded. `attempted-unconfirmed` means the remote outcome is uncertain, **not** that the push failed. Only `confirmed` is a recorded success.
+- **Newer work** can distinguish a later recorded capture from the last confirmed push. Edits since capture remain unknown: `bay checkpoint --id PROJECT --status` does not inspect the live worktree. The picker does not start a guest to find out.
+- **Observation time** is when Session Map received this journal, not when a capture or push happened. Bay does not provide those event times. A displayed observation at least five minutes old is marked stale; a fresh read still cannot establish whether the guest is clean. JSON includes the UTC `observed_at` and `source` for consumers to evaluate at display time.
+
+The read requires an existing local registry and project lock. If these are absent, Bay cannot return a journal, or the evidence is contradictory, status is unknown rather than “no backups.” Session Map does not initialize a registry to answer a query. It does not display backend diagnostics, credentials, repository URLs, ref names, or raw receipts, and does not cache this data in the portable map.

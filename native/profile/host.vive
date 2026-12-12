@@ -1,0 +1,3 @@
+places: word
+pub extern c noescape digest text:bytes -> valid = vive_sm_tree_digest value
+pub extern c noescape slug text:bytes -> valid = vive_sm_tree_bay_id value

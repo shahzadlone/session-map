@@ -1,0 +1,24 @@
+import host.vive
+places: word
+
+# Mode and network are reported exactly as configured, never guessed from
+# argv. A plan resolves a target; a registry-only observation cannot do so.
+fn classify version planned, expected id selection applied resolved network mode image:bytes -> kind state
+  guard version == 1, slug(expected)?, expected == id, digest(image)?
+  guard network == "off" || network == "balanced" || network == "open"
+  guard mode == "" || mode == "none" || mode == "exec" || mode == "shell" || mode == "pi" || mode == "omp"
+  guard applied == "" || digest(applied)?
+  guard resolved == "" || (planned != 0 && digest(resolved)?)
+  if selection == ""
+    guard resolved == ""
+    return 1, 1
+  if selection[0] == 64
+    guard slug(selection[1..selection.len])?
+    binding = 3
+  else
+    guard digest(selection)?, resolved == "" || resolved == selection
+    binding = 2
+  if planned == 0 return binding, 2
+  if resolved == "" return binding, 3
+  if resolved != applied return binding, 4
+  return binding, 5

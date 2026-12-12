@@ -1,0 +1,12 @@
+[package]
+name = "profile"
+version = "1"
+sources = ["lib.vive"]
+
+[exports]
+classify = "vive_sm_profile_classify"
+
+[native]
+trust = ["profile@1/host.vive"]
+[native.headers]
+"profile@1/host.vive" = "host.h"
