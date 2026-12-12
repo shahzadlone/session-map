@@ -94,6 +94,7 @@ fn workflow handle mode count clear, kind repo digest old_repo old_digest:bytes 
   if !effect(handle, 19, 0)? return 6    # and is exactly the approval shown
   issue = review(handle)?
   if issue != 0 return issue
+  if effect(handle, 23, 0)? return 12    # historical state or an explicitly pinned peer; never replace with a new checkout
   if effect(handle, 20, 0)? return 11    # registered (even missing disk): never enroll
   ready = effect(handle, 21, 0)?         # unlink + seal read-only snapshot of captured bytes
   ran = effect(handle, 22, 0)?           # Bay inherits only the read-only descriptor

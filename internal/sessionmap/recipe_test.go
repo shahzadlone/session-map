@@ -32,6 +32,7 @@ func recipeFixture(t *testing.T) (store, string, string, string) {
 	bay := recorder(t)
 	t.Setenv("SESSION_MAP_PANE_TEST", "run")
 	t.Setenv("SESSION_MAP_BAY", bay)
+	t.Setenv("BAY_HOME", fixtureBayRegistry(t, "api", "gap"))
 	id := run(t, s, "add", "bay", "Portable", "fresh")
 	file := filepath.Join(filepath.Dir(bay), "reviewed.json")
 	if err := os.WriteFile(file, []byte(recipeBytes), 0600); err != nil {
@@ -183,7 +184,7 @@ func TestRecipeMetadataRejectsCredentialsAndLocalReferences(t *testing.T) {
 }
 func TestRecipePaneRequiresFreshConfirmation(t *testing.T) {
 	s, _, _, bay := recipeFixture(t)
-	p := startPane(t, s, bay)
+	p := startPane(t, s, bay, "BAY_HOME="+os.Getenv("BAY_HOME"))
 	p.until(t, "recipe-only (fresh)")
 	p.send(t, "n")
 	p.until(t, "FRESH ENROLLMENT - not a restore")
@@ -198,7 +199,7 @@ func TestRecipePaneRequiresFreshConfirmation(t *testing.T) {
 }
 func TestRecipePaneEnterNeverEnrolls(t *testing.T) {
 	s, _, _, bay := recipeFixture(t)
-	p := startPane(t, s, bay)
+	p := startPane(t, s, bay, "BAY_HOME="+os.Getenv("BAY_HOME"))
 	p.until(t, "recipe-only (fresh)")
 	p.send(t, "\r")
 	p.until(t, "Not enrolled here.")

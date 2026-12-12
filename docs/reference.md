@@ -32,7 +32,7 @@ session-map bind "$notes" "$HOME/notes" -- /bin/bash --noprofile --norc
 session-map
 ```
 
-`payments` must be an enrolled Bay project to open. `$HOME/notes` must be an existing directory; no folder is required for a Bay entry. `add` writes a newly generated 32-hex **map entry ID** to stdout. This is independent of the **Bay project ID**, the display name, and any folder or conversation ID. Group names, including `/`, are literal labels. Siblings are sorted by name, not interpreted as filesystem paths.
+`payments` must be an enrolled Bay project to open. `$HOME/notes` must be an existing directory; no folder is required for a Bay entry. `add` writes a newly generated 32-hex **map entry ID** to stdout. This is independent of the **Bay project ID**, the display name, and any folder or conversation ID. Group names, including `/`, are literal labels. Siblings are sorted by name unless ranked explicitly. Labels are not filesystem paths.
 
 ## Picker controls
 
@@ -47,6 +47,8 @@ session-map
 | Esc | Cancel a local launch, or clear the filter. Clearing restores normal expansion. |
 | `p` | Read-only route preview: boundary, proposed action, reason, source and observation time. Esc, Enter or `p` returns to the tree **without launching**. |
 | `f` | Focus an explicitly pinned Herdr pane or Rex block. Failure leaves the picker open; there is no launch fallback. |
+| `m` | [Manage the library](reference-picker-library.md): edit entries or review an import without leaving the picker. |
+| `o`, `c` | Open the library recovery overview, or inspect selected Bay entry evidence. Neither contacts a peer or starts a project. |
 | `r`, `q`, Ctrl-C | Refresh Bay status, quit, or cancel the picker. |
 
 The tree uses an alternate screen. On selection it restores the terminal, leaves the alternate screen, then executes the target in the same pane; exiting the target returns to the calling shell. `session-map open ENTRY` skips the picker/second confirmation and uses the same routing and machine authorization. Herdr detach and Bay guest persistence are different operations: [Herdr's session state reference](https://herdr.dev/tui/docs/session-state/) describes what survives a detach or server restart. Session Map does not capture or replay terminal history.
@@ -65,6 +67,7 @@ A host binding reports `local-launch` and stays explicitly unconfined. A bound P
 session-map list                      # ID, indented name, kind/status
 session-map list --json               # JSON array including parent IDs and status
 session-map rename "$api" 'Ledger API'
+session-map order "$api" 1            # ranked siblings first; use auto for normal name order
 session-map reparent "$api" "$work"    # omit the group to move to root
 session-map retarget "$notes" bay notes  # after enrolling notes in Bay; drops old local approval
 session-map retarget "$notes" local   # returns as an unbound local entry
@@ -73,7 +76,7 @@ session-map remove "$notes"           # rejects non-empty groups
 
 Renaming/reparenting preserves the entry ID and its binding. `retarget` changes only routing: it neither migrates files/conversations nor enrolls or deletes a VM. Removing a local entry drops its binding, not its files. The CLI rejects duplicate IDs, duplicate Bay project targets, missing/non-group parents and cycles. A map is capped at 4 MiB, 10,000 entries, and 64 nested groups. CLI writes serialize and atomically replace the file. `init` will not overwrite anything.
 
-For a shareable starting point, copy [work.json](../examples/maps/work.json). The v1 top-level fields are `version: 1` and `entries` (array). Each entry has `id`, `name`, `kind` (`group`, `bay`, `local`, `container`), optional `parent` (a group ID), and `bay_id` for Bay targets. Older clients refuse maps containing the new `container` kind. Bay leaves may also carry a `repo` HTTPS URL and `recipe_sha256` pin together. **No host path, argv, checkout, recipe body, container/volume ID, pane ID, or hook belongs in the portable map.** Unknown fields are rejected.
+For a shareable starting point, copy [work.json](../examples/maps/work.json). The v1 top-level fields are `version: 1` and `entries` (array). Each entry has `id`, `name`, `kind` (`group`, `bay`, `local`, `container`), optional `parent` (a group ID), and `bay_id` for Bay targets. Optional `order` ranks siblings: 1–65535 sort first, lower numbers first; ties and unranked siblings use name order. Absent or zero means unranked. Older clients reject the optional field or unfamiliar kinds rather than misinterpreting them. Bay leaves may also carry a `repo` HTTPS URL and `recipe_sha256` pin together. **No host path, argv, checkout, recipe body, container/volume ID, pane ID, or hook belongs in the portable map.** Unknown fields are rejected.
 
 ## Authorize local execution on this machine
 
@@ -86,6 +89,15 @@ session-map unbind ENTRY
 `bind` accepts an executable by absolute path and exact argument boundaries, not a shell command string. It may replace a previous binding. Spaces, wildcards, and shell metacharacters inside arguments are passed literally; quote them in your invoking shell. No interpreter is added. Bind only a trusted executable and review its arguments, working directory and startup behavior. Explicitly authorizing an interpreter, repo hook, plugin-enabled editor, or agent still gives it **all of your user authority**. Avoid putting credentials in argv. No file permission protects you from other unrestricted processes already running as your UID.
 
 Bindings are private to the operator under `$XDG_STATE_HOME/session-map` (normally `~/.local/state/session-map`), scoped to the **absolute map filename + entry ID**. A copied or moved map at a different filename cannot replay those approvals. Protect the state directory **and its ancestors**; its directory and binding files must be owned by you with no group/other access. Keep the authorized map path under operator control; another file substituted at that exact path can reuse IDs to refer to *previously authorized* commands. A changed/revoked target discovered while the picker is open is not silently launched. The local program gets the normal host environment. A portable file is not an authorization or a backup of these bindings.
+
+For a specific conversation, use the native selection and transfer instructions for [OMP](thread.md), [Pi](harness-pi.md), [Codex](harness-codex.md), or [Claude Code](harness-claude.md). An exact local binding remains unconfined. Transferring a journal does not install a harness, copy login tokens, or grant permission to open anything.
+
+## Manage an existing library
+
+- [Review a portable map or import the local Bay registry](reference-import.md). Neither preview nor application enrolls projects, fetches recipes or grants bindings.
+- [Recovery evidence](reference-recovery.md), [checkpoint publication](reference-checkpoint.md), and [guest profile/network status](reference-profile.md) describe different evidence and its limits. A local checkpoint is not a confirmed push; a recipe is not a backup.
+- [Peer attach](reference-peers.md) uses an explicitly pinned SSH destination. There is no automatic peer discovery or implicit remote handoff.
+- [Cold transfer](reference-transfer.md) separates backup, move and independent-fork review from application. Protect the encryption key separately; a verified archive is not a restore drill.
 
 ## Preview folder labels
 
@@ -136,11 +148,11 @@ session-map open "$api"
 
 `recipe` stores **only** the public HTTPS URL and lowercase SHA-256 on the selected Bay leaf. `bind-recipe` accepts an absolute regular file (not a final symlink, at most 64 KiB); it checks the pin and records approval for **this map path, entry ID, Bay ID, URL and digest**. No browsing or enrollment downloads a recipe or searches for a host checkout. The URL must use a DNS hostname and contain no userinfo, query, or fragment. Only authorize a repository you know to be public and trustworthy: syntax cannot prove public accessibility or DNS routing.
 
-`enroll --fresh` requires a successful registry list with that Bay ID absent. It checks local approval and recipe bytes again, and passes the verified snapshot as a private anonymous regular file: `bay enroll --recipe /proc/self/fd/3 --repo URL BAY_ID`. Bay's enrollment accepts a new ID only; a concurrent or existing registration cannot be overwritten. Registry errors, missing runtime disks, digest mismatch, unavailable images and failed opens **do not trigger enrollment**. Use `session-map unbind ENTRY` to revoke local approval or `session-map recipe --clear ENTRY` to remove the metadata and approval. Retargeting to a different Bay ID or kind also clears both.
+`enroll --fresh` requires a successful registry list with that Bay ID absent and no matching prior disk, ownership or peer evidence. Unreadable recovery history is not permission to start over. It checks local approval and recipe bytes again, and passes the verified snapshot as a private anonymous regular file: `bay enroll --recipe /proc/self/fd/3 --repo URL BAY_ID`. Bay's enrollment accepts a new ID only; a concurrent or existing registration cannot be overwritten. Registry errors, missing runtime disks, digest mismatch, unavailable images and failed opens **do not trigger enrollment**. Use `session-map unbind ENTRY` to revoke local approval or `session-map recipe --clear ENTRY` to remove the metadata and approval. Retargeting to a different Bay ID or kind also clears both.
 
 ## Bay status and routing
 
-Listing, TUI startup and manual refresh call `bay list --json` only if the map includes Bay routes. One `bay doctor` inventory checks for missing registered disks. An absent ID with recipe metadata is `recipe-only (fresh)`; other absent IDs are `not enrolled`. Without an inventory the displayed phase is **only the registry's report**. Enter / `open` now requires the project's current `bay plan --json PROJECT` result to allow a cold open or attachment **before** handing off to `bay open --id PROJECT`. An unavailable or older Bay that cannot provide that evidence is refused. No failure falls back to local execution or a fresh clone. Set `SESSION_MAP_BAY=/absolute/path/to/bay` to override the executable resolved on your trusted host `PATH`.
+Listing, TUI startup and manual refresh call `bay list --json` only if the map includes Bay routes. One `bay doctor` inventory checks for missing registered disks. An absent ID with recipe metadata is `recipe-only (fresh)` only when the map has no known conflicting private history. `review recovery evidence` is not a fresh offer. Other absent IDs without a recipe are `not enrolled`. Without an inventory the displayed phase is **only the registry's report**. Enter / `open` now requires the project's current `bay plan --json PROJECT` result to allow a cold open or attachment **before** handing off to `bay open --id PROJECT`. An unavailable or older Bay that cannot provide that evidence is refused. No failure falls back to local execution or a fresh clone. Set `SESSION_MAP_BAY=/absolute/path/to/bay` to override the executable resolved on your trusted host `PATH`.
 
 Run `make build check test`. The Linux PTY tests use disposable maps. The Bay contract tests cover list/plan/open without creating a VM. `make check-vive` recomputes the shipped C sources with the pinned Vive toolchain and checks the routing decisions against Core Reference. For the optional same-host drill, build the picker and run:
 

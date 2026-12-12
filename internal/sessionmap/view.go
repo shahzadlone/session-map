@@ -10,17 +10,23 @@ import (
 )
 
 type view struct {
-	tree        *tree
-	model       *nativepicker.Model
-	bindings    map[string]binding
-	phases      map[string]string
-	missing     map[string]bool
-	notice      nativepicker.Effect
-	color       bool
-	focusTarget func(string) error
-	previewPlan func(string) (routePlan, error)
+	tree               *tree
+	model              *nativepicker.Model
+	bindings           map[string]binding
+	phases             map[string]string
+	missing            map[string]bool
+	reviewOnly         map[string]bool
+	historyUnavailable bool
+	notice             nativepicker.Effect
+	color              bool
+	focusTarget        func(string) error
+	previewPlan        func(string) (routePlan, error)
 
-	initialize func() error // Only for an absent default map.
+	initialize    func() error // Only for an absent default map.
+	service       store
+	draft         pickerDraft
+	overviewTitle string
+	overviewRows  []string
 }
 
 func newView(t *tree, b map[string]binding) (*view, error) {
@@ -32,6 +38,7 @@ func newView(t *tree, b map[string]binding) (*view, error) {
 	}
 	for i, e := range t.Entries {
 		m.SetNode(i, slots[e.Parent], e.Name, e.Bay)
+		m.SetRank(i, e.Order)
 	}
 	if err := m.Build(); err != nil {
 		return nil, err
@@ -55,13 +62,16 @@ func (v *view) refresh() {
 			}
 		case nativebay.ListRegistry:
 			var err error
-			v.phases, err = bayPhases()
+			v.phases, _, err = bayPhases("")
 			return 1, err
 		case nativebay.Registered:
 			if _, ok := v.phases[v.tree.Entries[i-1].Bay]; ok {
 				return 1, nil
 			}
 		case nativebay.Doctor:
+			if !bayRuntimeReady(bayRegistryRoot()) {
+				return 0, nil
+			}
 			err := bayJSON(&report, "doctor")
 			return uint64(report.Version), err
 		case nativebay.ApplyMissing:
@@ -76,6 +86,9 @@ func (v *view) refresh() {
 	if !ok {
 		v.phases, v.missing = nil, nil
 	}
+	var err error
+	v.reviewOnly, err = v.service.recoveryHints(v.tree.Entries, v.phases)
+	v.historyUnavailable = err != nil
 }
 func (v *view) observeDisplay() {
 	v.model.BeginObservations()
@@ -109,6 +122,9 @@ func (v *view) facts(e entry) int {
 		if e.Digest != "" {
 			f |= nativepicker.Pinned
 		}
+		if v.reviewOnly[e.ID] || v.historyUnavailable {
+			f |= nativepicker.RecoveryHistory
+		}
 		if v.phases != nil {
 			f |= nativepicker.RegistryKnown
 		}
@@ -138,6 +154,12 @@ func (v *view) key(k rune) (string, bool, error) {
 		e, _, _ = v.row(m.Cursor())
 		if mode == nativepicker.Browse {
 			facts = v.facts(e)
+			if k == 'n' && e.Kind == "bay" {
+				known, err := v.service.recoveryKnown(e)
+				if known || err != nil {
+					facts |= nativepicker.RecoveryHistory
+				}
+			}
 		}
 	}
 	if mode == nativepicker.Browse {
@@ -167,7 +189,9 @@ func (v *view) key(k rune) (string, bool, error) {
 	case nativepicker.Select:
 		return e.ID, true, nil
 	case nativepicker.Refresh:
-		v.refresh()
+		if err := v.reload(); err != nil {
+			return "", false, err
+		}
 	case nativepicker.ShowPreview:
 		p, err := v.previewPlan(e.ID)
 		if err != nil {
@@ -189,7 +213,16 @@ func (v *view) key(k rune) (string, bool, error) {
 		} else {
 			v.initialize = nil
 			v.notice = nativepicker.Nothing
-			m.SetMode(nativepicker.Browse)
+			if err := v.reload(); err != nil {
+				return "", false, err
+			}
+		}
+	case nativepicker.InspectEntry, nativepicker.ListRecovery, nativepicker.ImportMap,
+		nativepicker.AddGroup, nativepicker.AddLocal, nativepicker.AddBay, nativepicker.Rename,
+		nativepicker.Reparent, nativepicker.Remove, nativepicker.NextField, nativepicker.ApplyReview,
+		nativepicker.Library, nativepicker.InputOverflow, nativepicker.RecordOwner, nativepicker.FreshBlocked, nativepicker.Order, nativepicker.ImportBay:
+		if err := v.libraryEffect(effect, e, mode); err != nil {
+			v.model.Panel(nativepicker.Result, "Library request refused", "Esc back", err.Error(), "Refresh the library with r before retrying a stale review.")
 		}
 	case nativepicker.Refilter:
 		return "", false, m.Filter()

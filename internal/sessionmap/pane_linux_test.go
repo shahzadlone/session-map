@@ -62,7 +62,7 @@ type pane struct {
 	pending       string
 }
 
-func startPane(t *testing.T, s store, bay string) *pane {
+func startPane(t *testing.T, s store, bay string, extraEnv ...string) *pane {
 	t.Helper()
 	m, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
@@ -94,6 +94,7 @@ func startPane(t *testing.T, s store, bay string) *pane {
 	}
 	p.cmd.Dir = t.TempDir()
 	p.cmd.Env = []string{"PATH=/no-programs", "HOME=" + p.cmd.Dir, "SESSION_MAP_PANE_TEST=run", "SESSION_MAP_BAY=" + bay, "XDG_STATE_HOME=" + filepath.Dir(s.private), "TERM=xterm-256color"}
+	p.cmd.Env = append(p.cmd.Env, extraEnv...)
 	p.cmd.Stdin = sl
 	p.cmd.Stdout = sl
 	p.cmd.Stderr = sl
@@ -222,7 +223,7 @@ func TestBayPaneStatusAndStableRoute(t *testing.T) {
 	if err = os.Symlink(exe, path); err != nil {
 		t.Fatal(err)
 	}
-	p := startPane(t, s, path)
+	p := startPane(t, s, path, "BAY_HOME="+fixtureBayRegistry(t, "api", "gap"))
 	p.until(t, "[+] Fleet")
 	p.send(t, "\x1b[C")
 	p.until(t, "[BAY api · stopped] Production")

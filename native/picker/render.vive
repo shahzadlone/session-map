@@ -120,6 +120,9 @@ private fn status_text(..Painter, obs labels:bytes, slot)
     expand Put("unavailable")
     return
   if !(flags & 32)
+    if flags & 256
+      expand Put("review recovery evidence")
+      return
     if flags & 8
       expand Put("recipe-only (fresh)")
     else

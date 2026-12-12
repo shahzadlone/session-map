@@ -63,6 +63,16 @@ private fn machine h verb local count, separator program:bytes -> changed
   usage:
   return effect(h,0,0)?
 
+private fn rank spelling:bytes -> value
+  if spelling == "auto" return 0
+  if spelling.len == 0 || spelling.len > 5 return 65536
+  n = 0
+  for c in spelling
+    if c < 48 || c > 57 return 65536
+    n = n * 10 + c - 48
+  if n == 0 || n > 65535 return 65536
+  return n
+
 fn mutate h verb count parent apply, separator program:bytes -> changed
   if verb == 12
     effect(h,1,0)?
@@ -70,6 +80,11 @@ fn mutate h verb count parent apply, separator program:bytes -> changed
   if verb in [16,17] return add_or_import(h,verb,count,parent,apply)?
   if count == 0 goto usage
   local = effect(h,2,0)?
+  if verb == 28
+    if count != 2 goto usage
+    value = rank(separator)?
+    if value > 65535 goto usage
+    return effect(h,22,value)?
   if verb == 13
     effect(h,3,0)?
     return 0

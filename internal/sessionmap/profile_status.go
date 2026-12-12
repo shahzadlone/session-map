@@ -129,6 +129,10 @@ func bayPlanReady(id, selection string) bool {
 			return false
 		}
 	}
+	return bayRuntimeReady(root)
+}
+
+func bayRuntimeReady(root string) bool {
 	for _, dir := range [...]string{"runtime/home", "runtime/lib", "runtime/tmp", "runtime/images"} {
 		if st, err := os.Lstat(filepath.Join(root, dir)); err != nil || !st.IsDir() {
 			return false

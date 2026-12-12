@@ -39,6 +39,7 @@ const (
 	Executable
 	BindingText
 	Bind
+	SetRank
 )
 
 const (
@@ -82,7 +83,9 @@ func text(s string) *C.uint8_t { return (*C.uint8_t)(unsafe.Pointer(unsafe.Strin
 
 func Mutate(verb nativeapp.Verb, args []string, hasParent, apply bool, serve Service) (bool, error) {
 	var separator, program string
-	if len(args) >= 4 {
+	if verb == nativeapp.Order && len(args) == 2 {
+		separator = args[1]
+	} else if len(args) >= 4 {
 		separator, program = args[2], args[3]
 	}
 	c := call{service: serve}

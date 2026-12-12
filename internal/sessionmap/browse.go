@@ -27,9 +27,23 @@ func (x *invocation) welcome(verb nativeapp.Verb) error {
 	if err != nil {
 		return err
 	}
-	v.initialize = func() error { return s.command("init", nil, out) }
-	_, err = pick(v, os.Stdin, os.Stdout)
-	return err
+	v.initialize = func() error { return s.command("init", nil, io.Discard) }
+	return s.interactive(v, out)
+}
+
+func (s store) interactive(v *view, out io.Writer) error {
+	v.service = s
+	v.previewPlan = s.plan
+	v.focusTarget = func(id string) error { return s.presenterCommand([]string{"focus", id}, io.Discard) }
+	id, err := pick(v, os.Stdin, os.Stdout)
+	if err != nil || id == "" {
+		return err
+	}
+	e := v.tree.Entries[v.tree.index(id)]
+	if v.freshSelection() {
+		return s.enroll(e, v.bindings[id].Recipe, out)
+	}
+	return s.openSelection(e, v.bindings)
 }
 
 func (x *invocation) browse(verb nativeapp.Verb) error {
@@ -39,17 +53,9 @@ func (x *invocation) browse(verb nativeapp.Verb) error {
 		return err
 	}
 	if verb == nativeapp.TUI {
-		v.previewPlan = s.plan
-		v.focusTarget = func(id string) error { return s.presenterCommand([]string{"focus", id}, io.Discard) }
-		id, err := pick(v, os.Stdin, os.Stdout)
-		if err != nil || id == "" {
-			return err
-		}
-		if v.freshSelection() {
-			return s.enroll(t.Entries[t.index(id)], b[id].Recipe, out)
-		}
-		return s.openSelection(t.Entries[t.index(id)], b)
+		return s.interactive(v, out)
 	}
+	v.service = s
 	v.refresh()
 	if err := v.model.ExpandAll(); err != nil {
 		return err

@@ -112,7 +112,7 @@ fn selection prior current oldbay bay:bytes reloaded exists container_same threa
 # effect on this invocation; a refusal ends the workflow before publication.
 # Host verb IDs are also used by the Go adapter's method dispatch.
 fn dispatch handle, name first:bytes count -> done
-  verb = token("init tui list bindings open enroll plan fork-map thread presenter container recipe bind-recipe bind unbind add import-folders rename reparent retarget remove", name)?
+  verb = token("init tui list bindings open enroll plan fork-map thread presenter container recipe bind-recipe bind unbind add import-folders rename reparent retarget remove import-map recovery checkpoint peer transfer harness order profile", name)?
   if verb == 0 return sm_service(handle, 0, verb)?
   if verb in [1, 2, 4]
     if count != 0 goto bad
@@ -130,6 +130,8 @@ fn dispatch handle, name first:bytes count -> done
   if verb == 1 return sm_service(handle, 1, verb)?
   if verb >= 7
     if verb <= 11 return sm_service(handle, 2, verb)?
+    if verb >= 22 && verb <= 27 return sm_service(handle, 2, verb)?
+    if verb == 29 return sm_service(handle, 2, verb)?
     # Acquire the directory lock before loading either document. The host
     # releases it on return from this native dispatch, including refusal.
     locked = sm_service(handle, 3, verb)?

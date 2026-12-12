@@ -62,7 +62,9 @@ func (s store) bindRecipe(e entry, args []string) error {
 
 func (s store) enroll(selected entry, shown *recipeApproval, out io.Writer) error {
 	x := recipeHost{store: s, target: &selected, shown: shown, out: out}
-	return x.run(nativerecipe.Request{Mode: nativerecipe.Enroll, Kind: selected.Kind, Bay: selected.Bay, Digest: selected.Digest})
+	return s.locked(func() error {
+		return x.run(nativerecipe.Request{Mode: nativerecipe.Enroll, Kind: selected.Kind, Bay: selected.Bay, Digest: selected.Digest})
+	})
 }
 
 // Each descriptor and byte slice belongs to a single synchronous controller.
@@ -177,8 +179,14 @@ func (x *recipeHost) effect(op nativerecipe.Effect, arg uint64) (uint64, error) 
 		return recipeFact(x.approval.matches(*e))
 	case nativerecipe.ShownApproval:
 		return recipeFact(nativerecipe.SameApproval((*nativerecipe.Approval)(a), (*nativerecipe.Approval)(x.shown)))
+	case nativerecipe.PriorState:
+		known, err := x.recoveryKnown(*e)
+		if err != nil {
+			return 0, err
+		}
+		return recipeFact(known)
 	case nativerecipe.Registered:
-		phases, err := bayPhases()
+		phases, _, err := bayPhases("")
 		if err != nil {
 			return 0, fmt.Errorf("cannot verify absence in Bay registry: %w", err)
 		}

@@ -162,6 +162,10 @@ func (h *editHost) effect(op nativeedit.Operation, arg uint64) (uint64, error) {
 		return 0, json.NewEncoder(h.out).Encode(h.folders)
 	case nativeedit.AddFolder:
 		return 0, h.appendEntry("local", h.folders[arg], "")
+	case nativeedit.SetRank:
+		changed := h.entry().Order != uint16(arg)
+		h.entry().Order = uint16(arg)
+		return editFact(changed), nil
 	case nativeedit.Rename:
 		h.entry().Name = h.args[1]
 	case nativeedit.Reparent:

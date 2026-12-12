@@ -26,6 +26,7 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("SESSION_MAP_BAY", path)
+	t.Setenv("BAY_HOME", fixtureBayRegistry(t, "db"))
 	marker := filepath.Join(dir, "unexpected")
 	t.Setenv("UNEXPECTED", marker)
 	const registered = `[{"id":"db","phase":"running"}]`

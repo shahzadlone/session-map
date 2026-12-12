@@ -65,6 +65,20 @@ func (x *invocation) effect(op nativeapp.Operation, verb nativeapp.Verb) (uint64
 			err = s.presenterCommand(args, out)
 		case nativeapp.Container:
 			err = s.containerCommand(args, out)
+		case nativeapp.ImportMap:
+			err = s.importMap(args, out)
+		case nativeapp.Recovery:
+			err = s.recoveryCommand(args, out)
+		case nativeapp.Checkpoint:
+			err = s.checkpointCommand(args, out)
+		case nativeapp.Peer:
+			err = s.peerCommand(args, out)
+		case nativeapp.Transfer:
+			err = s.transferCommand(args, out)
+		case nativeapp.Harness:
+			err = s.harnessCommand(args, out)
+		case nativeapp.Profile:
+			err = s.profileCommand(args, out)
 		default:
 			return 0, errors.New("invalid native adapter request")
 		}
@@ -112,6 +126,9 @@ func (x *invocation) effect(op nativeapp.Operation, verb nativeapp.Verb) (uint64
 		err = x.tree.validate()
 	case nativeapp.Revoke:
 		if err = s.clearPresenterPin(x.revoke); err == nil {
+			err = s.clearPeerPin(x.revoke)
+		}
+		if err == nil {
 			err = s.revoke(x.revoke)
 		}
 	case nativeapp.Publish:

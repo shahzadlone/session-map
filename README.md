@@ -8,7 +8,7 @@ Pick the work you meant, not whichever chat was last active in a folder. Press *
 | --- | --- |
 | **Bay microVM** | Open a verified existing project disk. A missing disk calls for recovery, not a fresh clone. |
 | **Rootless Podman** | Review and attach to a locally approved container with persistent storage. It shares the host kernel. [Container guide](docs/reference-containers.md) |
-| **Local · unconfined** | Bind an exact program or [an OMP conversation](docs/thread.md). This gives the program your host user’s access. |
+| **Local · unconfined** | Pin an exact conversation in [OMP](docs/thread.md), [Pi](docs/harness-pi.md), [Codex](docs/harness-codex.md), or [Claude Code](docs/harness-claude.md), or bind a program. It still has your host user’s access. |
 | **Already open in Herdr or Rex** | Press **f** to focus a [locally pinned pane or block](docs/reference-presenters.md). Focus never launches an agent. |
 
 ## Try a local tree
@@ -42,10 +42,20 @@ Press **→** to expand Work, then **↓** and **Enter** to inspect the working 
 
 A real terminal recording with a disposable map. Filter across collapsed groups, inspect the selected route, then review its exact local command before launch. Preview never runs the command. Set `NO_COLOR=1` for the same information without colored highlights.
 
+## One picker for many projects
+
+For an existing Bay library, start with `session-map import-map --from-bay`. It proposes routes from the local registry without starting guests. Review the additions and rerun with `--apply --digest` and the printed digest. You can also [merge a portable map](docs/reference-import.md) from another machine. Use **m** in the picker to organize the result, or `session-map order ENTRY 1` to put a frequent project first.
+
+**What survived?** Press **o** for the [recovery overview](docs/reference-recovery.md), or **c** on a Bay entry for [checkpoint publication](docs/reference-checkpoint.md) and [profile status](docs/reference-profile.md). A confirmed Git push, a verified disk backup, and a successful restore drill answer three different questions. None proves an unobserved guest has no newer work.
+
+**Where should I resume?** Use a [pinned peer](docs/reference-peers.md) to attach to an existing remote writer without copying it. Use a [reviewed transfer](docs/reference-transfer.md) to move ownership or restore an independent fork. Opening a map never picks a new writer or falls back to the host shell.
+
 ## What travels with the map?
 
 - **Portable:** the JSON file stores group names, entry IDs, and routes. A Bay route names a project ID; selecting it hands the terminal to `bay open --id PROJECT`. Install [Bay](https://github.com/shahzadlone/bay) separately for these routes. See the [example map](examples/maps/work.json).
 - **Private to this machine:** a local route carries no path or command. `bind` records the working directory and exact arguments in private state, keyed by the absolute map filename and entry ID. Copying the map to a different filename does not copy that approval.
+
+A journal export is data, not a workstation backup. Each adapter documents which native versions and records it can restore. The checkout and any external files need their own backup. For isolation from your home directory, run the harness **inside** the guest; a map entry pointing to a host harness does not isolate it.
 
 **LOCAL UNCONFINED means no sandbox.** The authorized program runs with your host user’s access and environment. Protect the approved map path, and bind only a program and arguments you trust. The picker asks for confirmation; `session-map open ENTRY` uses the binding directly.
 

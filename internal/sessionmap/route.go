@@ -51,16 +51,18 @@ func (s store) launch(e entry, bindings map[string]binding) error {
 // it if any later effect fails. No Go branch chooses which command to launch.
 func (s store) route(e entry, b binding, opening bool) (nativebay.Description, error) {
 	var lease *os.File
+	var profile string
 	defer func() {
 		if lease != nil {
 			lease.Close()
 		}
 	}()
-	return nativebay.Route(opening, e.Kind, b.local(), b.Container != nil, b.ThreadID != "", e.Digest != "",
+	return nativebay.Route(opening, e.Kind, b.local(), b.Container != nil, b.ThreadID != "" || b.Harness != "", e.Digest != "",
 		func(op nativebay.Operation, arg uint64) (uint64, error) {
 			switch op {
 			case nativebay.Registry:
-				phases, err := bayPhases()
+				phases, selectedProfile, err := bayPhases(e.Bay)
+				profile = selectedProfile
 				if err != nil {
 					return 0, nil // unknown, not absent
 				}
@@ -69,6 +71,9 @@ func (s store) route(e entry, b binding, opening bool) (nativebay.Description, e
 				}
 				return 1, nil
 			case nativebay.ProbeProject:
+				if !bayPlanReady(e.Bay, profile) {
+					return nativebay.InvalidProject, nil
+				}
 				var obs struct {
 					Version                       int
 					ID, Decision, Reason, Runtime string
@@ -77,16 +82,38 @@ func (s store) route(e entry, b binding, opening bool) (nativebay.Description, e
 					return nativebay.InvalidProject, nil
 				}
 				return nativebay.Project(obs.Version, e.Bay, obs.ID, obs.Runtime, obs.Decision, obs.Reason), nil
+			case nativebay.RecoveryCompatible:
+				veto, err := s.recoveryVeto(e)
+				if veto || err != nil {
+					return 0, err
+				}
+				return 1, nil
+			case nativebay.PriorState:
+				prior, err := s.recoveryKnown(e)
+				if err != nil {
+					return 0, err
+				}
+				if prior {
+					return 2, nil
+				}
+				return 1, nil
 			case nativebay.RecipeMatches:
 				if b.Recipe.matches(e) {
 					return 1, nil
 				}
 				return 0, nil
 			case nativebay.CheckThread:
+				if b.Harness != "" {
+					return 1, verifyHarness(b, opening)
+				}
 				return 1, checkThreadBinding(b)
 			case nativebay.LeaseThread:
 				var err error
-				lease, err = s.threadLease(b.ThreadID)
+				id := b.ThreadID
+				if b.Harness != "" {
+					id = harnessLeaseKey(b.Harness, b.HarnessID)
+				}
+				lease, err = s.threadLease(id)
 				return 1, err
 			case nativebay.EnterDirectory:
 				return 1, os.Chdir(b.Dir)
@@ -145,24 +172,34 @@ func bayJSON(dst any, args ...string) error {
 	return json.Unmarshal(buf.buf.Bytes(), dst)
 }
 
-func bayPhases() (map[string]string, error) {
+// Select at most one profile tag while reading the inventory. Opening needs
+// it to know whether Bay would initialize the profile store during its plan.
+func bayPhases(selected string) (map[string]string, string, error) {
+	if !bayRegistryReady("") {
+		return nil, "", errors.New("no initialized local Bay registry; no inventory was read")
+	}
 	var list []struct {
-		ID    string `json:"id"`
-		Phase string `json:"phase"`
+		ID      string `json:"id"`
+		Phase   string `json:"phase"`
+		Profile string `json:"profile"`
 	}
 	if err := bayJSON(&list, "list", "--json"); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if list == nil {
-		return nil, errors.New("invalid Bay list response")
+		return nil, "", errors.New("invalid Bay list response")
 	}
+	var profile string
 	phases := make(map[string]string, len(list))
 	for _, row := range list {
 		_, duplicate := phases[row.ID]
 		if err := nativebay.PhaseRow(row.ID, len(row.Phase), cleanName(row.Phase), duplicate); err != nil {
-			return nil, err
+			return nil, "", err
+		}
+		if row.ID == selected {
+			profile = row.Profile
 		}
 		phases[row.ID] = row.Phase
 	}
-	return phases, nil
+	return phases, profile, nil
 }

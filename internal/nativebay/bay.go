@@ -41,6 +41,8 @@ const (
 	Registered
 	Doctor
 	ApplyMissing
+	PriorState
+	RecoveryCompatible
 )
 
 const InvalidProject = 7

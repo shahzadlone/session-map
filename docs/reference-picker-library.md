@@ -1,0 +1,19 @@
+# Work with a library in the terminal
+
+Run `session-map` (or `session-map --map FILE`) in a terminal. Arrow keys or `j`/`k` move through the tree; `l`/`h` expand or collapse groups. `/` filters, `p` previews the selected route, and `r` reloads the map, local bindings and Bay observations. For a missing **default** map, `i` creates an empty map; quitting the welcome screen writes nothing. A missing explicit file is an error.
+
+| Browse key | Opens | What it does |
+| --- | --- | --- |
+| `m` | Library tools | Add a group (`g`), unbound local entry (`l`) or Bay reference (`b`); rename (`r`), reparent (`p`), set sibling rank (`t`, 1–65535 or `auto`), or remove (`d`) the selected entry. |
+| `o` | Recovery overview | Lists every entry, including children of collapsed groups and entries outside a tree filter. Select with arrows or `j`/`k`; **Enter shows details, not a session**. Escape returns to the overview from those details. |
+| `c` | Recovery / checkpoint | Shows the selected entry, Bay profile/network/entry mode, local ownership and recovery evidence, verified backup/move receipts, operator drill attestation, last observed checkpoint/publication and historical peer evidence where available. Unknown or unavailable evidence is not a successful backup, push or running peer. |
+| `b` | Review local portable map | Type the path of an operator-chosen [group/Bay candidate map](reference-import.md). Review the digest, additions, unchanged entries, parents and recipe pins. No folders are scanned and nothing is launched. |
+| `m`, then `a` | Review local Bay registry | Choose a parent group or the root. This separate source proposes portable mappings for projects reported by the local Bay registry. Review its digest and affected rows before applying; no guest or agent is opened. |
+
+**Editing:** type each field; Enter advances and Escape cancels. Choose a parent by the displayed group number, or leave it empty for the root. Use the arrow keys to scroll parent choices. Renaming and reparenting keep the same entry ID. Adding a Bay entry does not enroll anything; adding a local entry does not authorize any command. Remove only accepts a leaf or empty group and does not delete a Bay project or workspace.
+
+**Review:** scroll (`j`/`k`, arrows, or Page Up/Down) to read long values and all rows. Only `y` at the end of the review applies the change. Enter, including a repeated Enter from the form, never confirms it. If the map changed since it was displayed, a tree edit is refused: Escape, refresh with `r`, and review again. Bulk apply separately rechecks the exact destination and source against the review digest. Escape closes the result; the tree and local bindings reload after a successful edit.
+
+**Recovery actions:** on a Bay detail screen `w` reviews recording the current local registry owner and generation. Only `y` rechecks the target and writes the observation to private history. This does not transfer ownership. Scroll to see the other operator instructions; they identify the selected map, entry ID and Bay project ID without treating the map as authorization. Verification needs your chosen archive and key. A drill attestation records an operator assertion, not a proven boot. Peer inspection explicitly contacts the pinned peer; attach is a separate guarded action. Transfer plans and their digest confirmations belong in a separate shell with your own archive paths, keys and destination owner. No recovery screen starts a guest, enrolls a recipe, contacts a peer, or performs a transfer just by opening it.
+
+Set `NO_COLOR=1` for plain selection markers without color; the interactive picker still requires cursor addressing. Escape cancels a dialog; Ctrl-C exits. Bracketed paste is discarded, including inside fields and confirmation screens. For long paths or scripted operation use the explicit `import-map` CLI rather than sending pasted keystrokes to the picker.

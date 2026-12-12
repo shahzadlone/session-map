@@ -95,7 +95,7 @@ fn route h opening, kind:bytes local container thread pinned -> done
     if effect(h, 3, 0)? == 0
       if opening != 0 return 0
       return finish(h, opening, 1, 0, 0, 0, "local-unconfined", "machine binding", "The approved conversation no longer matches this checkout. Refusing to substitute another.")?
-    return finish(h, opening, 1, 0, 1, 1, "local-unconfined", "machine binding", "The pinned OMP conversation was found. Open checks for another writer before launching as your host user.")?
+    return finish(h, opening, 1, 0, 1, 1, "local-unconfined", "machine binding", "Pinned conversation found. Open rechecks native identity and the writer lease before launching as your host user.")?
   if kind == "container"
     if container != 0
       return finish(h, opening, 3, 0, 1, 0, "rootless-container", "machine binding", "Inspect the pinned container and storage before launch. Rootless containers share the host kernel.")?
@@ -106,11 +106,16 @@ fn route h opening, kind:bytes local container thread pinned -> done
   if registered == 0
     return bay_plan(h, opening, 0, "bay list", "Registry unavailable; ownership and disk state are unknown.")?
   if registered == 1
+    known = effect(h, 15, 0)?
+    if known != 1
+      return bay_plan(h, opening, 6, "recovery evidence", "Cannot assume a fresh project. Inspect recovery status for prior state or an approved peer.")?
     if pinned == 0
       return bay_plan(h, opening, 5, "bay list", "Not enrolled here and no pinned recipe. Locate a backup or the owning host.")?
     if effect(h, 2, 0)? == 0
       return bay_plan(h, opening, 4, "bay list", "No registered project. The pinned recipe creates a new checkout; it cannot restore work. Machine approval is required.")?
     return bay_plan(h, opening, 4, "bay list", "No registered project. The pinned recipe creates a new checkout; it cannot restore work.")?
+  if effect(h, 16, 0)? != 1
+    return bay_plan(h, opening, 6, "recovery evidence", "Ownership or recovery observations conflict with a local open. Inspect this entry before choosing a writer.")?
   state = effect(h, 1, 0)?
   if state == 7
     return bay_plan(h, opening, 6, "bay plan", "Registered, but Bay could not verify this project's current runtime and owner.")?

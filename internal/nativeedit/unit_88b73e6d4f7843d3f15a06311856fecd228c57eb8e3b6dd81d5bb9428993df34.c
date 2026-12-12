@@ -25,7 +25,12 @@ static inline
 #if (defined(__GNUC__) || defined(__clang__)) && defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__) && defined(VIVE_TARGET_CLONES) && !defined(VIVE_DISABLE_ASM)
 __attribute__((always_inline))
 #endif
-bool vv_p_3(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, const vv_bytes a4, const vv_bytes a5, uint64_t *VV_RESTRICT a6);
+bool vv_p_3(const vv_bytes a0, uint64_t *VV_RESTRICT a1);
+static inline
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__) && defined(VIVE_TARGET_CLONES) && !defined(VIVE_DISABLE_ASM)
+__attribute__((always_inline))
+#endif
+bool vv_p_4(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, const vv_bytes a4, const vv_bytes a5, uint64_t *VV_RESTRICT a6);
 
 static inline
 #if (defined(__GNUC__) || defined(__clang__)) && defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__) && defined(VIVE_TARGET_CLONES) && !defined(VIVE_DISABLE_ASM)
@@ -58,81 +63,94 @@ bool vv_p_0(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, con
   uint64_t s31;
   uint64_t s32;
   uint64_t s33;
+  uint64_t s34;
+  uint64_t s35;
+  uint64_t s36;
   goto L0;
-L0: s23 = UINT64_C(1); goto L1;
-L1: s24 = UINT64_C(0); goto L2;
-L2: s25 = UINT64_C(2); goto L3;
-L3: s26 = UINT64_C(3); goto L4;
-L4: s27 = UINT64_C(10); goto L5;
-L5: s28 = UINT64_C(11); goto L6;
-L6: s29 = UINT64_C(5); goto L7;
-L7: s30 = UINT64_C(12); goto L8;
-L8: s31 = UINT64_C(13); goto L9;
-L9: s32 = UINT64_C(14); goto L10;
-L10: s33 = UINT64_C(15); goto L11;
-L11: if (a1 == UINT64_C(12)) goto L12; goto L15;
-L12: if (vv_p_1(a0, s23, s24, &s8)) goto L13; goto L73;
-L13: (*a7) = UINT64_C(0); goto L14;
-L14: return true;
-L15: if (a1 == UINT64_C(16)) goto L18; goto L16;
-L16: if (a1 == UINT64_C(17)) goto L18; goto L17;
-L17: goto L21;
-L18: if (vv_p_2(a0, a1, a2, a3, a4, &s9)) goto L19; goto L73;
-L19: (*a7) = s9; goto L20;
-L20: return true;
-L21: if (a2 == UINT64_C(0)) goto L22; goto L23;
-L22: goto L69;
-L23: if (vv_p_1(a0, s25, s24, &s10)) goto L24; goto L73;
-L24: if (a1 == UINT64_C(13)) goto L25; goto L28;
-L25: if (vv_p_1(a0, s26, s24, &s11)) goto L26; goto L73;
-L26: (*a7) = UINT64_C(0); goto L27;
-L27: return true;
-L28: if (a1 == UINT64_C(14)) goto L31; goto L29;
-L29: if (a1 == UINT64_C(15)) goto L31; goto L30;
-L30: goto L34;
-L31: if (vv_p_3(a0, a1, s10, a2, a5, a6, &s12)) goto L32; goto L73;
+L0: s25 = UINT64_C(1); goto L1;
+L1: s26 = UINT64_C(0); goto L2;
+L2: s27 = UINT64_C(2); goto L3;
+L3: s28 = UINT64_C(22); goto L4;
+L4: s29 = UINT64_C(3); goto L5;
+L5: s30 = UINT64_C(10); goto L6;
+L6: s31 = UINT64_C(11); goto L7;
+L7: s32 = UINT64_C(5); goto L8;
+L8: s33 = UINT64_C(12); goto L9;
+L9: s34 = UINT64_C(13); goto L10;
+L10: s35 = UINT64_C(14); goto L11;
+L11: s36 = UINT64_C(15); goto L12;
+L12: if (a1 == UINT64_C(12)) goto L13; goto L16;
+L13: if (vv_p_1(a0, s25, s26, &s8)) goto L14; goto L83;
+L14: (*a7) = UINT64_C(0); goto L15;
+L15: return true;
+L16: if (a1 == UINT64_C(16)) goto L19; goto L17;
+L17: if (a1 == UINT64_C(17)) goto L19; goto L18;
+L18: goto L22;
+L19: if (vv_p_2(a0, a1, a2, a3, a4, &s9)) goto L20; goto L83;
+L20: (*a7) = s9; goto L21;
+L21: return true;
+L22: if (a2 == UINT64_C(0)) goto L23; goto L24;
+L23: goto L79;
+L24: if (vv_p_1(a0, s27, s26, &s10)) goto L25; goto L83;
+L25: if (a1 == UINT64_C(28)) goto L26; goto L34;
+L26: if (a2 == UINT64_C(2)) goto L28; goto L27;
+L27: goto L79;
+L28: if (vv_p_3(a5, &s11)) goto L29; goto L83;
+L29: if (UINT64_C(65535) < s11) goto L30; goto L31;
+L30: goto L79;
+L31: if (vv_p_1(a0, s28, s11, &s12)) goto L32; goto L83;
 L32: (*a7) = s12; goto L33;
 L33: return true;
-L34: if (a1 == UINT64_C(18)) goto L35; goto L40;
-L35: if (a2 == UINT64_C(2)) goto L37; goto L36;
-L36: goto L69;
-L37: if (vv_p_1(a0, s27, s24, &s13)) goto L38; goto L73;
-L38: (*a7) = UINT64_C(1); goto L39;
-L39: return true;
-L40: if (a1 == UINT64_C(19)) goto L41; goto L46;
-L41: if (UINT64_C(2) < a2) goto L42; goto L43;
-L42: goto L69;
-L43: if (vv_p_1(a0, s28, s24, &s14)) goto L44; goto L73;
-L44: (*a7) = UINT64_C(1); goto L45;
-L45: return true;
-L46: if (a1 == UINT64_C(20)) goto L47; goto L57;
-L47: if (a2 < UINT64_C(2)) goto L48; goto L49;
-L48: goto L69;
-L49: if (vv_p_1(a0, s29, s24, &s15)) goto L50; goto L73;
-L50: if (s15 == UINT64_C(0)) goto L51; goto L52;
-L51: goto L69;
-L52: if (s15 == UINT64_C(2)) goto L53; goto L54;
-L53: if (vv_p_1(a0, s30, s24, &s16)) goto L54; goto L73;
-L54: if (vv_p_1(a0, s31, s24, &s17)) goto L55; goto L73;
-L55: (*a7) = UINT64_C(1); goto L56;
-L56: return true;
-L57: if (a1 == UINT64_C(21)) goto L58; goto L69;
-L58: if (a2 == UINT64_C(1)) goto L60; goto L59;
-L59: goto L69;
-L60: if (vv_p_1(a0, s32, s24, &s18)) goto L61; goto L73;
-L61: if (s18 == UINT64_C(0)) goto L65; goto L62;
-L62: if (vv_p_1(a0, s24, s25, &s19)) goto L63; goto L73;
-L63: (*a7) = s19; goto L64;
-L64: return true;
-L65: if (vv_p_1(a0, s30, s24, &s20)) goto L66; goto L73;
-L66: if (vv_p_1(a0, s33, s24, &s21)) goto L67; goto L73;
-L67: (*a7) = UINT64_C(1); goto L68;
-L68: return true;
-L69: goto L70;
-L70: if (vv_p_1(a0, s24, s24, &s22)) goto L71; goto L73;
-L71: (*a7) = s22; goto L72;
-L72: return true;
-L73: return false;
+L34: if (a1 == UINT64_C(13)) goto L35; goto L38;
+L35: if (vv_p_1(a0, s29, s26, &s13)) goto L36; goto L83;
+L36: (*a7) = UINT64_C(0); goto L37;
+L37: return true;
+L38: if (a1 == UINT64_C(14)) goto L41; goto L39;
+L39: if (a1 == UINT64_C(15)) goto L41; goto L40;
+L40: goto L44;
+L41: if (vv_p_4(a0, a1, s10, a2, a5, a6, &s14)) goto L42; goto L83;
+L42: (*a7) = s14; goto L43;
+L43: return true;
+L44: if (a1 == UINT64_C(18)) goto L45; goto L50;
+L45: if (a2 == UINT64_C(2)) goto L47; goto L46;
+L46: goto L79;
+L47: if (vv_p_1(a0, s30, s26, &s15)) goto L48; goto L83;
+L48: (*a7) = UINT64_C(1); goto L49;
+L49: return true;
+L50: if (a1 == UINT64_C(19)) goto L51; goto L56;
+L51: if (UINT64_C(2) < a2) goto L52; goto L53;
+L52: goto L79;
+L53: if (vv_p_1(a0, s31, s26, &s16)) goto L54; goto L83;
+L54: (*a7) = UINT64_C(1); goto L55;
+L55: return true;
+L56: if (a1 == UINT64_C(20)) goto L57; goto L67;
+L57: if (a2 < UINT64_C(2)) goto L58; goto L59;
+L58: goto L79;
+L59: if (vv_p_1(a0, s32, s26, &s17)) goto L60; goto L83;
+L60: if (s17 == UINT64_C(0)) goto L61; goto L62;
+L61: goto L79;
+L62: if (s17 == UINT64_C(2)) goto L63; goto L64;
+L63: if (vv_p_1(a0, s33, s26, &s18)) goto L64; goto L83;
+L64: if (vv_p_1(a0, s34, s26, &s19)) goto L65; goto L83;
+L65: (*a7) = UINT64_C(1); goto L66;
+L66: return true;
+L67: if (a1 == UINT64_C(21)) goto L68; goto L79;
+L68: if (a2 == UINT64_C(1)) goto L70; goto L69;
+L69: goto L79;
+L70: if (vv_p_1(a0, s35, s26, &s20)) goto L71; goto L83;
+L71: if (s20 == UINT64_C(0)) goto L75; goto L72;
+L72: if (vv_p_1(a0, s26, s27, &s21)) goto L73; goto L83;
+L73: (*a7) = s21; goto L74;
+L74: return true;
+L75: if (vv_p_1(a0, s33, s26, &s22)) goto L76; goto L83;
+L76: if (vv_p_1(a0, s36, s26, &s23)) goto L77; goto L83;
+L77: (*a7) = UINT64_C(1); goto L78;
+L78: return true;
+L79: goto L80;
+L80: if (vv_p_1(a0, s26, s26, &s24)) goto L81; goto L83;
+L81: (*a7) = s24; goto L82;
+L82: return true;
+L83: return false;
 }
 
 static inline bool vv_p_1(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t *VV_RESTRICT a3) {
@@ -220,7 +238,61 @@ static inline
 #if (defined(__GNUC__) || defined(__clang__)) && defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__) && defined(VIVE_TARGET_CLONES) && !defined(VIVE_DISABLE_ASM)
 __attribute__((always_inline))
 #endif
-bool vv_p_3(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, const vv_bytes a4, const vv_bytes a5, uint64_t *VV_RESTRICT a6) {
+bool vv_p_3(const vv_bytes a0, uint64_t *VV_RESTRICT a1) {
+  uint64_t s2;
+  uint64_t s3;
+  uint64_t s4;
+  uint64_t s5;
+  uint64_t s6;
+  uint64_t s7;
+  uint64_t s8;
+  uint64_t s9;
+  uint64_t s10;
+  uint64_t s11;
+  vv_bytes s12 = { (const uint8_t *)"\141\165\164\157", 4 };
+  goto L0;
+L0: s2 = a0.len == s12.len && (!a0.len || memcmp(a0.data, s12.data, a0.len) == 0); goto L1;
+L1: if (s2 == UINT64_C(1)) goto L2; goto L4;
+L2: (*a1) = UINT64_C(0); goto L3;
+L3: return true;
+L4: s3 = a0.len; goto L5;
+L5: if (s3 == UINT64_C(0)) goto L8; goto L6;
+L6: s4 = a0.len; goto L7;
+L7: if (UINT64_C(5) < s4) goto L8; goto L10;
+L8: (*a1) = UINT64_C(65536); goto L9;
+L9: return true;
+L10: s5 = UINT64_C(0); goto L11;
+L11: s6 = a0.len; goto L12;
+L12: s8 = UINT64_C(0); goto L13;
+L13: if (s8 < s6) goto L14; goto L28;
+L14: s7 = a0.data[s8]; goto L15;
+L15: if (s7 < UINT64_C(48)) goto L17; goto L16;
+L16: if (UINT64_C(57) < s7) goto L17; goto L19;
+L17: (*a1) = UINT64_C(65536); goto L18;
+L18: return true;
+L19: s10 = vv_word_product(s5, UINT64_C(10)).hi; goto L20;
+L20: if (s10 == UINT64_C(0)) goto L21; goto L34;
+L21: s9 = s5 * UINT64_C(10); goto L22;
+L22: s11 = s9 + s7; goto L23;
+L23: if (s9 <= s11) goto L24; goto L34;
+L24: if (UINT64_C(48) <= s11) goto L25; goto L34;
+L25: s5 = s11 - UINT64_C(48); goto L26;
+L26: s8 = s8 + UINT64_C(1); goto L27;
+L27: goto L13;
+L28: if (s5 == UINT64_C(0)) goto L30; goto L29;
+L29: if (UINT64_C(65535) < s5) goto L30; goto L32;
+L30: (*a1) = UINT64_C(65536); goto L31;
+L31: return true;
+L32: (*a1) = s5; goto L33;
+L33: return true;
+L34: return false;
+}
+
+static inline
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__) && defined(VIVE_TARGET_CLONES) && !defined(VIVE_DISABLE_ASM)
+__attribute__((always_inline))
+#endif
+bool vv_p_4(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, const vv_bytes a4, const vv_bytes a5, uint64_t *VV_RESTRICT a6) {
   uint64_t s7;
   uint64_t s8;
   uint64_t s9;

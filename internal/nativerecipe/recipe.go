@@ -65,6 +65,7 @@ const (
 	Registered
 	Snapshot
 	RunBay
+	PriorState
 )
 
 type Service func(Effect, uint64) (uint64, error)
@@ -132,6 +133,8 @@ func Run(r Request, serve Service) error {
 		return errors.New("reviewed v1 Bay recipe must pin an image digest")
 	case 11:
 		return fmt.Errorf("Bay project %q is already registered; restore/repair it instead of enrolling", r.Bay)
+	case 12:
+		return errors.New("known recovery or peer evidence: inspect recovery status; use a different project identity for a fresh checkout")
 	default:
 		return fmt.Errorf("unknown native recipe diagnosis %d", problem)
 	}

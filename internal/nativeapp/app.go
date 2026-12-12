@@ -53,6 +53,14 @@ const (
 	Reparent
 	Retarget
 	Remove
+	ImportMap
+	Recovery
+	Checkpoint
+	Peer
+	Transfer
+	Harness
+	Order
+	Profile
 )
 
 type Service func(Operation, Verb) (uint64, error)
