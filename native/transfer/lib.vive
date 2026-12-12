@@ -1,0 +1,51 @@
+places: word
+arithmetic wrapping
+
+# Every operation has one closed set of operands. An absent key/archive/ID
+# list is rejected before any Bay command is consulted.
+fn operation verb:bytes count has_key has_archive has_map has_fork has_prefix has_owner -> op
+  guard count > 0 && count <= 256 && has_key != 0 && has_archive != 0 else bad
+  if verb == "backup" && count == 1 && has_map == 0 && has_fork == 0 && has_prefix == 0 && has_owner == 0 return 1
+  if verb == "prepare-move" && count == 1 && has_map == 0 && has_fork == 0 && has_prefix == 0 && has_owner != 0 return 2
+  guard has_map != 0 else bad
+  if verb == "fork" && count == 1 && has_fork != 0 && has_prefix == 0 && has_owner == 0 return 3
+  if verb == "restore" && has_fork == 0 && has_prefix != 0 && has_owner == 0 return 4
+  if verb == "accept-move" && count == 1 && has_fork == 0 && has_prefix == 0 && has_owner != 0 return 5
+  bad:
+  return 0
+
+# Inventory is authenticated by Bay before this gate. For a move all three
+# owners (verified manifest, explicit operator intent, actual Bay) must match.
+fn accept op, kind:bytes same_ids, archived declared local:bytes -> yes
+  guard same_ids != 0 else bad
+  if op == 3 || op == 4 return kind == "backup" && archived.len == 0
+  return op == 5 && kind == "move" && archived == declared && declared == local
+  bad:
+  return 0
+
+fn source op, phase parent previous owner local dest:bytes -> yes
+  guard parent.len == 0 && owner == local else bad
+  if op == 2 && local != dest && phase == "retired" return previous == dest
+  guard phase == "stopped" && previous.len == 0 else bad
+  return op == 1 || (op == 2 && local != dest)
+  bad:
+  return 0
+
+# A failed host effect never advances. Review has no transition to mutation;
+# only a fresh, matching plan can dispatch the kind-specific Bay action.
+fn next op state apply confirmed -> action
+  guard op >= 1 && op <= 5 else bad
+  if state == 0 return 1
+  if state == 1 && op >= 3 return 2
+  if state == 1 || state == 2 return 3
+  if state == 3 && op >= 3 return 4
+  if state == 3 || state == 4 return 5
+  if state == 5 && apply == 0 return 10
+  if state == 5 && confirmed != 0
+    if op == 1 return 6
+    if op == 2 return 7
+    return 8
+  if state == 8 return 9
+  if state == 6 || state == 7 || state == 9 return 10
+  bad:
+  return 0

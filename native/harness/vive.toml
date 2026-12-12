@@ -1,0 +1,15 @@
+[package]
+name = "harness"
+version = "1"
+sources = ["lib.vive"]
+
+[exports]
+kind = "vive_sm_harness_kind"
+request = "vive_sm_harness_request"
+shape = "vive_sm_harness_shape"
+bind_session = "vive_sm_harness_bind"
+
+[native]
+trust = ["harness@1/host.vive"]
+[native.headers]
+"harness@1/host.vive" = "host.h"

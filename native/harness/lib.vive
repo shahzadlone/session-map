@@ -1,0 +1,41 @@
+import host.vive
+places: word
+
+fn kind name:bytes -> code
+  if name == "pi" return 1
+  if name == "codex" return 2
+  if name == "claude" return 3
+  return 0
+
+# No --continue, inferred checkout, last-used file, or ambiguous abbreviation.
+fn request argc, name verb:bytes -> mode
+  if argc == 1
+    if name == "help" || name == "--help" return 1
+  if kind(name)? == 0 return 0
+  if argc == 3 && verb == "inspect" return 2
+  if argc == 5 && verb == "bind" return 3
+  if argc >= 3 && (verb == "pack" || verb == "unpack") return 4
+  return 0
+
+# An ordinary binding cannot smuggle in a journal or harness UUID. A native
+# session approval is disjoint from OMP, containers and fresh-enrollment grants.
+fn shape name:bytes any_fields local omp uuid_ok journal_abs -> valid
+  if any_fields == 0 return 1
+  if local == 0 || omp != 0 || uuid_ok == 0 || journal_abs == 0 return 0
+  return kind(name)? != 0
+
+# Effects happen under the same map lock. Validate a candidate against the
+# native format AND actual launch lookup before accepting an existing or new
+# binding. Replacing any prior approval requires an explicit separate unbind.
+fn bind_session handle -> result
+  local = effect(handle, 1)?
+  if local == 0 return 2
+  compatible = effect(handle, 2)?
+  if compatible == 0 return 3
+  effect(handle, 3)?
+  effect(handle, 4)?
+  prior = effect(handle, 5)?
+  if prior == 2 return 4
+  if prior == 0
+    effect(handle, 6)?
+  return 1

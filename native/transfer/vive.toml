@@ -1,0 +1,10 @@
+[package]
+name = "transfer"
+version = "1"
+sources = ["lib.vive"]
+
+[exports]
+operation = "vive_sm_transfer_operation"
+next = "vive_sm_transfer_next"
+accept = "vive_sm_transfer_accept"
+source = "vive_sm_transfer_source"
