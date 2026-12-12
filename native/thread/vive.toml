@@ -1,0 +1,27 @@
+[package]
+name = "thread"
+version = "1"
+sources = ["lib.vive"]
+
+[exports]
+journal = "vive_sm_thread_journal"
+header = "vive_sm_thread_header"
+request = "vive_sm_thread_request"
+local_entry = "vive_sm_thread_local_entry"
+authorization = "vive_sm_thread_authorization"
+same_binding = "vive_sm_thread_same_binding"
+session_result = "vive_sm_thread_session_result"
+manifest_id = "vive_sm_thread_manifest_id"
+packed_id = "vive_sm_thread_packed_id"
+member = "vive_sm_thread_member"
+scan = "vive_sm_thread_scan"
+result_path = "vive_sm_thread_result_path"
+transfer = "vive_sm_thread_transfer"
+selection = "vive_sm_thread_selection"
+inventory_add = "vive_sm_thread_inventory_add"
+inventory_missing = "vive_sm_thread_inventory_missing"
+
+[native]
+trust = ["thread@1/host.vive"]
+[native.headers]
+"thread@1/host.vive" = "host.h"

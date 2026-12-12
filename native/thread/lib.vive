@@ -1,0 +1,347 @@
+import host.vive
+import inventory.vive
+places: word
+arithmetic wrapping
+
+private fn hex_digit byte -> yes
+  return (byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 102)
+
+private fn uuid id:bytes -> yes
+  guard id.len == 36 else no
+  for i in ..36
+    b = id[i]
+    if i == 8 || i == 13 || i == 18 || i == 23
+      guard b == 45 else no
+    else
+      guard hex_digit(b)? != 0 else no
+  return 1
+  no:
+  return 0
+
+private fn absolute path:bytes -> yes
+  guard path.len != 0 else no
+  return path[0] == 47
+  no:
+  return 0
+
+private fn prefix_at src:bytes pos, pattern:bytes -> yes
+  guard pos <= src.len else no
+  guard src.len - pos >= pattern.len else no
+  view := src[pos,pattern.len]
+  return view == pattern
+  no:
+  return 0
+
+private fn suffix src pattern:bytes -> yes
+  guard src.len >= pattern.len else no
+  return prefix_at(src, src.len - pattern.len, pattern)?
+  no:
+  return 0
+
+fn journal path:bytes -> yes
+  return suffix(path, ".jsonl")?
+
+# Actions: invalid, consume optional title, accept session. The host supplies
+# exact fields from the current JSON object, not case-insensitive struct keys.
+fn header row, kind id cwd:bytes -> action
+  if row == 0 && kind == "title"
+    return 1
+  guard row <= 1 && kind == "session" else invalid
+  guard uuid(id)? != 0 else invalid
+  guard absolute(cwd)? != 0 else invalid
+  return 2
+  invalid:
+  return 0
+
+# Parse the exact public command, never a prefix or an implicit choice.
+fn request command:bytes argc, verb ack id:bytes -> action
+  guard command == "thread" else invalid
+  if argc == 1 && (verb == "help" || verb == "--help")
+    return 1
+  if argc == 2 && verb == "list"
+    return 2
+  if argc == 4 && verb == "bind"
+    return 3
+  if argc == 3 && verb == "pack"
+    return 4
+  if argc == 5 && verb == "unpack" && ack == "--accept-native-merge" && uuid(id)? != 0
+    return 5
+  invalid:
+  return 0
+
+fn local_entry kind:bytes -> yes
+  return kind == "local"
+
+# Validate the whole private launch capability, not just the UUID. argc is the
+# actual argument count. Missing positions in the host view are empty spans.
+fn authorization local argc, id dir exe cwd_flag cwd resume_flag path:bytes -> yes
+  guard local != 0 && argc == 5 else no
+  guard absolute(exe)? != 0 && absolute(path)? != 0 else no
+  guard cwd_flag == "--cwd" && resume_flag == "--resume" && dir == cwd else no
+  return uuid(id)?
+  no:
+  return 0
+
+# Already-approved entries are idempotent only for the very same capability.
+# The caller has checked the existing argv shape and local ownership above.
+fn same_binding old_id old_dir old_exe old_path id dir exe path:bytes -> yes
+  return old_id == id && old_dir == dir && old_exe == exe && old_path == path
+
+# Resume refuses replacement journals. Import reports a distinct UUID as an
+# independent fork only after checking the approved destination directory.
+fn session_result importing, expected actual approved canonical journal_dir:bytes -> result
+  same = expected == actual
+  guard same != 0 || importing != 0 else wrong_id
+  guard approved == canonical && canonical == journal_dir else wrong_cwd
+  return if same != 0 then 2 else 3
+  wrong_id:
+  return 0
+  wrong_cwd:
+  return 1
+
+fn packed_id expected actual:bytes -> yes
+  return expected == actual && uuid(expected)? != 0
+
+fn manifest_id version, expected actual:bytes -> yes
+  return version == 1 && packed_id(expected, actual)? != 0
+
+# The archive decoder supplies POSIX type and a UTF-8 validity observation.
+# 0 = ignore, 1 = manifest, 2 = blob, 3 = journal, 4 = artifact journal;
+# 5 = unsupported type, 6 = invalid name, 7 = duplicate/oversized manifest,
+# 8 = duplicate journal. Canonical names keep native and host lookup in sync.
+fn member kind utf8 manifest_seen journal_seen size, name:bytes -> action
+  guard kind <= 1 else bad_type
+  guard utf8 != 0 else bad_name
+  n = name.len
+  guard n != 0 else bad_name
+  if kind == 1 && name[n - 1] == 47
+    n--
+  i = 0
+  component = 0
+  while i < n
+    b = name[i]
+    guard b != 92 && b != 0 else bad_name
+    if b == 47
+      part := name[component,i - component]
+      guard part.len != 0 && part != "." && part != ".." else bad_name
+      component = i + 1
+    i++
+  tail := name[component,n - component]
+  guard tail.len != 0 && tail != "." && tail != ".." else bad_name
+  canonical := name[0,n]
+  if canonical == "manifest.json"
+    guard kind == 0 else bad_type
+    guard manifest_seen == 0 && size <= 65536 else bad_manifest
+    return 1
+  if canonical == "session.jsonl"
+    guard kind == 0 else bad_type
+    guard journal_seen == 0 else bad_journal
+    return 3
+  guard kind == 0 else ignore
+  if prefix_at(name, 0, "blobs/")? != 0 && n == 70
+    for j in 6..70 where hex_digit(name[j])? == 0
+      return 0
+    return 2
+  if prefix_at(name, 0, "artifacts/")? != 0 && journal(name)? != 0
+    return 4
+  ignore:
+  return 0
+  bad_type:
+  return 5
+  bad_name:
+  return 6
+  bad_manifest:
+  return 7
+  bad_journal:
+  return 8
+
+# Consume all complete references in one reader window. Leave a partial
+# prefix for the next read. If the inventory must grow, return the position
+# of the first unrecorded reference; never rescan the entire window.
+fn scan src:bytes edit slab:mutbytes -> consumed needed
+  i = 0
+  again:
+  if i < src.len
+    if src[i] == 98
+      guard src.len - i >= 76 else partial
+      if prefix_at(src, i, "blob:sha256:")? != 0
+        j = i + 12
+        end = j + 64
+        while j < end
+          guard hex_digit(src[j])? != 0 else advance
+          j++
+        need = inventory_add(edit slab, src[i + 12,64], 2)?
+        if need != 0 return i, need
+        i = end
+        goto again
+    advance:
+    i++
+    goto again
+  partial:
+  return i, 0
+
+# Native unpack writes exactly one absolute pathname, optionally LF-terminated.
+# Return its byte length (never characters); zero means refuse.
+fn result_path text:bytes -> length
+  guard absolute(text)? != 0 else no
+  n = text.len
+  if text[n - 1] == 10
+    n--
+  for i in ..n where text[i] == 10 || text[i] == 13 || text[i] == 0
+    return 0
+  return n
+  no:
+  return 0
+
+# A host failure leaves its exact error on the call handle. Native refusals
+# carry only static diagnostics, never paths, commands or mutable host state.
+private fn effect handle, operation:bytes
+  guard transfer_io(handle, operation, 0)? == 1
+
+private fn refuse handle, reason:bytes
+  transfer_io(handle, reason, word.max)?
+  fail
+
+# Check the complete approved inode before native unpack may see it. next()
+# returns one plus member()'s classification, or 10 for end-of-archive.
+# Manifest/journal uniqueness flags belong to this walk, not to the decoder.
+private fn inspect_archive handle packing
+  encoded_size = transfer_io(handle, "archive size", 0)?
+  guard encoded_size != 0
+  if encoded_size - 1 > 2147483648
+    refuse(handle, "OMP archive exceeds 2 GiB")?
+  seen = 0
+  next:
+  code = transfer_io(handle, "next member", seen)?
+  guard code != 0
+  if code == 10 goto complete
+  if code == 2
+    match_id = transfer_io(handle, "manifest identity", 0)?
+    guard match_id != 0
+    if match_id != 1
+      refuse(handle, "OMP manifest does not match the approved UUID and archive version; nothing imported")?
+    seen |= 1
+  if code == 3 && packing == 0
+    effect(handle, "inventory blob")?
+  if code == 4 || (code == 5 && packing == 0)
+    effect(handle, "begin journal")?
+  if code == 4
+    header = transfer_io(handle, "packed header", packing)?
+    guard header != 0
+    if header == 2
+      refuse(handle, "packed journal does not match the approved UUID; nothing imported")?
+    if header != 1
+      refuse(handle, "packed journal does not match selected checkout")?
+    seen |= 2
+  if (code == 4 || code == 5) && packing == 0
+    effect(handle, "scan references")?
+  if code == 6
+    refuse(handle, "unexpected non-regular OMP pack member")?
+  if code == 7
+    refuse(handle, "invalid OMP pack member name")?
+  if code == 8
+    refuse(handle, "ambiguous or oversized OMP manifest")?
+  if code == 9
+    refuse(handle, "ambiguous OMP session journal")?
+  goto next
+  complete:
+  if (seen & 1) == 0
+    refuse(handle, "missing OMP pack manifest; nothing imported")?
+  if (seen & 2) == 0
+    refuse(handle, "missing OMP pack session journal; nothing imported")?
+
+# A list never authorizes anything. Binding requires a local leaf and
+# complete, exact argv; an existing authorization can only be idempotent.
+# Before resume, reread that exact journal, never search for a replacement.
+fn selection handle verb -> done
+  if verb == 2
+    effect(handle, "open session bucket")?
+    each:
+    row = transfer_io(handle, "next candidate", 0)?
+    guard row != 0
+    if row == 3
+      effect(handle, "report candidates")?
+      return 1
+    if row == 2
+      effect(handle, "selected header")?
+      effect(handle, "append candidate")?
+    goto each
+  if verb == 3
+    eligible = transfer_io(handle, "lookup local entry", 0)?
+    guard eligible != 0
+    if eligible != 1
+      refuse(handle, "thread bind requires a local entry; no guest or Bay entry can authorize host OMP")?
+    effect(handle, "load private approvals")?
+    effect(handle, "selected header")?
+    effect(handle, "resolve selected checkout")?
+    same = transfer_io(handle, "selected checkout verdict", 0)?
+    guard same != 0
+    if same != 1
+      refuse(handle, "session cwd differs from the selected checkout; use thread pack and unpack to relocate it")?
+    valid = transfer_io(handle, "construct exact approval", 0)?
+    guard valid != 0
+    if valid != 1
+      refuse(handle, "OMP binding contains invalid text")?
+    old = transfer_io(handle, "lookup prior approval", 0)?
+    guard old != 0
+    if old == 1
+      effect(handle, "persist exact approval")?
+      return 1
+    shape = transfer_io(handle, "prior shape", 0)?
+    guard shape != 0
+    if shape == 1
+      equal = transfer_io(handle, "same approval", 0)?
+      guard equal != 0
+      if equal == 1 return 1
+    refuse(handle, "entry already has an authorization; review bindings and unbind it before choosing a different conversation")?
+  guard verb == 6
+  shape = transfer_io(handle, "prior shape", 0)?
+  guard shape != 0
+  if shape != 1
+    refuse(handle, "invalid exact OMP resume authorization")?
+  effect(handle, "approved header")?
+  verdict = transfer_io(handle, "resume verdict", 0)?
+  guard verdict != 0
+  if verdict == 1
+    refuse(handle, "OMP journal now names a different conversation; refusing resume")?
+  if verdict != 3
+    refuse(handle, "OMP header cwd no longer matches the approved checkout; use thread pack and unpack to relocate it")?
+  return 1
+
+# Source pack needs a pathname for its adjacent artifacts. Inspect the
+# staged result against the original UUID/cwd, then publish by no-replace
+# link. Import only the same fd preflight inspected. The host closes all
+# invocation resources when this procedure returns, including on refusal.
+fn transfer handle packing -> done
+  if packing != 0
+    effect(handle, "selected header")?
+    effect(handle, "acquire lease")?
+    effect(handle, "resolve omp")?
+    state = transfer_io(handle, "probe destination", 0)?
+    guard state != 0
+    if state != 1
+      effect(handle, "refuse existing archive")?
+      fail
+    effect(handle, "create private stage")?
+    effect(handle, "omp pack")?
+    effect(handle, "open staged archive")?
+    effect(handle, "protect staged archive")?
+    inspect_archive(handle, 1)?
+    effect(handle, "link without replacement")?
+    effect(handle, "report pack")?
+    return 1
+  effect(handle, "acquire lease")?
+  effect(handle, "resolve destination checkout")?
+  effect(handle, "open approved archive")?
+  inspect_archive(handle, 0)?
+  effect(handle, "finish inventory")?
+  effect(handle, "rewind approved inode")?
+  effect(handle, "resolve omp")?
+  effect(handle, "omp unpack fd")?
+  effect(handle, "landed header")?
+  landed = transfer_io(handle, "landed identity", 0)?
+  guard landed != 0
+  if landed != 3 && landed != 4
+    refuse(handle, "unpacked OMP header cwd does not match selected destination; no binding changed")?
+  guard transfer_io(handle, "report import", landed - 1)? == 1
+  return 1

@@ -1,0 +1,26 @@
+[package]
+name = "container"
+version = "1"
+sources = ["lib.vive", "workflow.vive"]
+
+[exports]
+absolute_dir = "vive_sm_container_absolute_dir"
+approval_volume = "vive_sm_container_approval_volume"
+engine = "vive_sm_container_engine"
+inspect = "vive_sm_container_inspect"
+process = "vive_sm_container_process"
+namespaces = "vive_sm_container_namespaces"
+oci_mounts = "vive_sm_container_oci_mounts"
+volume = "vive_sm_container_volume"
+storage = "vive_sm_container_storage"
+layer = "vive_sm_container_layer"
+lower = "vive_sm_container_lower"
+external_mount = "vive_sm_container_external_mount"
+container_command = "vive_sm_container_command"
+reviewed_open = "vive_sm_container_open"
+verify_storage = "vive_sm_container_verify_storage"
+
+[native]
+trust = ["container@1/host.vive"]
+[native.headers]
+"container@1/host.vive" = "host.h"

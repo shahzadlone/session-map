@@ -1,0 +1,348 @@
+# Session Map's local Podman evidence policy. Variable text is carried as
+# length-delimited bytes, never NUL-terminated or separated by a magic byte.
+places: word
+
+fragment Field name cursor=pos
+  {name}_size = record.u64le[cursor]?
+  cursor += 8
+  name := record[cursor,{name}_size]?
+  cursor += {name}_size
+
+fragment Number name
+  name = record.u64le[pos]?
+  pos += 8
+
+fragment Flag name
+  name = record[pos]?
+  pos++
+
+fn absolute_dir path:bytes -> yes
+  guard path.len > 1, path[0] == 47 else no
+  start = 1
+  for i in 1..path.len
+    if path[i] == 47
+      component := path[start,i - start]?
+      guard component != "", component != ".", component != ".." else no
+      start = i + 1
+  last := path[start,path.len - start]?
+  return last != "" && last != "." && last != ".."
+  no:
+  return 0
+
+private fn below path dir:bytes -> yes
+  guard path.len > dir.len else no
+  return path[dir.len] == 47 && path[0,dir.len] == dir
+  no:
+  return 0
+
+private fn child path dir name:bytes -> yes
+  guard below(path,dir)? else no
+  start = dir.len + 1
+  return path[start,path.len - start] == name
+  no:
+  return 0
+
+private fn digest id:bytes -> yes
+  guard id.len == 64 else no
+  for c in id
+    guard (c >= 48 && c <= 57) || (c >= 97 && c <= 102) else no
+  return 1
+  no:
+  return 0
+
+private fn volume_name name:bytes -> yes
+  guard name.len > 0, name.len <= 128 else no
+  for i in ..name.len
+    c = name[i]
+    if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+      continue
+    guard i > 0, c in [95, 46, 45] else no
+  return 1
+  no:
+  return 0
+
+# Unicode display safety is shared with portable map names by the adapter.
+private fn destination path:bytes -> yes
+  guard absolute_dir(path)? else no
+  for c in path where c == 58
+    return 0
+  static for reserved in ["/dev", "/proc", "/sys", "/run", "/etc", "/var/run", "/tmp", "/var/tmp"]
+    if path == reserved || below(path,reserved)? || below(reserved,path)?
+      return 0
+  return 1
+  no:
+  return 0
+
+fn approval_volume name path:bytes -> yes
+  return volume_name(name)? && destination(path)?
+
+fn engine record:bytes -> reason
+  pos = 0
+  expand Flag remote
+  expand Flag rootless
+  expand Flag seccomp
+  if remote != 0 || rootless != 1 || seccomp != 1 return 1
+  expand Flag transient
+  expand Field graph
+  expand Field run
+  expand Field volumes
+  if transient != 0 || !absolute_dir(graph)? || !absolute_dir(run)? || !child(volumes,graph,"volumes")? return 2
+  return 0
+
+# Optional booleans are 0=false, 1=true, 2=absent; a missing field is not
+# corroboration. The returned reason selects a diagnostic, never a fallback.
+fn inspect record:bytes -> reason action
+  pos = 0
+  expand Field expected_id
+  expand Field actual_id
+  if expected_id != actual_id return 7, 0
+  expand Field image
+  expand Flag has_pod
+  expand Field pod
+  expand Flag has_rootfs
+  expand Field rootfs
+  expand Flag tty
+  expand Flag stdin_open
+  expand Flag infra
+  expand Flag service
+  expand Number deps
+  if !digest(image)? || !has_pod || pod != "" || !has_rootfs || rootfs != "" || !tty || !stdin_open || infra || service || deps return 1, 0
+  expand Field status
+  expand Flag running
+  expand Flag paused
+  expand Flag restarting
+  expand Flag dead
+  expand Flag checkpoint
+  if paused || restarting || dead || checkpoint return 2, 0
+  if status == "running"
+    if running != 1 return 2, 0
+  else
+    if running != 0 || (status != "exited" && status != "stopped") return 2, 0
+  expand Flag privileged
+  expand Flag autoremove
+  expand Flag readonly
+  expand Number opts
+  if privileged || autoremove || !readonly || opts != 1 return 3, 0
+  expand Field security
+  expand Number extras
+  expand Field notify
+  if security != "no-new-privileges" || extras || notify != "" return 3, 0
+  expand Field network
+  expand Field pid
+  expand Field uts
+  expand Field cgroup
+  expand Field ipc
+  expand Flag has_userns
+  expand Field userns
+  if network != "none" || pid != "private" || uts != "private" || cgroup != "private" || (ipc != "private" && ipc != "shareable") || !has_userns || (userns != "" && userns != "private") return 4, 0
+  expand Number mounts
+  expand Number binds
+  if mounts != 1 || binds != 1 return 5, 0
+  expand Field kind
+  expand Field driver
+  expand Flag writable
+  expand Field subpath
+  expand Field propagation
+  expand Field name
+  expand Field dest
+  expand Flag printable
+  expand Field bind
+  if kind != "volume" || driver != "local" || !writable || subpath != "" || (propagation != "" && propagation != "rprivate" && propagation != "private") return 6, 0
+  if !printable || !approval_volume(name,dest)? return 6, 0
+  end = name.len + 1 + dest.len
+  if bind.len < end return 6, 0
+  if bind[0,name.len] != name || bind[name.len] != 58 || bind[name.len + 1,dest.len] != dest return 6, 0
+  if bind.len != end && bind[end] != 58 return 6, 0
+  # Start the existing primary process (1) or attach without restarting (2).
+  return 0, running + 1
+
+fn process record:bytes -> reason
+  pos = 0
+  expand Flag readonly
+  expand Flag terminal
+  expand Flag nnp
+  expand Flag has_caps
+  expand Number devices
+  expand Field seccomp
+  expand Field cwd
+  expand Field argv
+  if !readonly || !terminal || !nnp || !has_caps || devices || cwd.len == 0 || argv.len == 0 return 1
+  if cwd[0] != 47 || (seccomp != "SCMP_ACT_ERRNO" && seccomp != "SCMP_ACT_KILL" && seccomp != "SCMP_ACT_KILL_PROCESS" && seccomp != "SCMP_ACT_KILL_THREAD") return 1
+  first_len = argv.u64le[0]?
+  if first_len == 0 return 1
+  first := argv[8,first_len]?
+  tail_start = 8 + first_len
+  tail := argv[tail_start,argv.len - tail_start]?
+  expand Field executable
+  expand Field args
+  expand Field configured_cwd
+  if executable != first || args != tail || cwd != configured_cwd return 2
+  expand Number caps
+  expand Number hooks
+  if caps return 3
+  if hooks return 4
+  return 0
+
+# Pairs are serialized in type order. Compare adjacent types (including
+# unrecognized extensions); the required set is independent of that order.
+fn namespaces record:bytes -> reason
+  pos, seen, previous_at, previous_len = 0, 0, 0, 0
+  while pos < record.len
+    expand Field name
+    at = pos - name_size
+    if previous_at != 0
+      if name == record[previous_at,previous_len] return 1
+    previous_at, previous_len = at, name_size
+    expand Field path
+    if path != "" return 1
+    static for (ns,bit) in [("pid",1),("mount",2),("uts",4),("ipc",8),("cgroup",16),("network",32)]
+      if name == ns
+        seen |= bit
+  static for (bit,code) in [(1,2),(2,3),(4,4),(8,5),(16,6),(32,7)]
+    if !(seen & bit) return code
+  return 0
+
+# Deny (0), accept (1), or require the host to verify a generated regular
+# file (2) or directory (3). All cases examine the effective OCI source.
+private fn mount_rule dest kind source volume volume_src static_dir run:bytes ro instance -> rule
+  if dest == volume
+    return kind == "bind" && source == volume_src && !ro
+  static for (path,leaf) in [("/etc/hosts","hosts"),("/etc/hostname","hostname"),("/etc/resolv.conf","resolv.conf"),("/run/.containerenv",".containerenv")]
+    if dest == path
+      if kind == "bind" && ro && child(source,run,leaf)? return 2
+      return 0
+  if dest == "/dev/shm"
+    if kind == "bind" && child(source,static_dir,"shm")? return 3
+    return kind == "tmpfs" && source == "shm"
+  if dest == "/tmp" || dest == "/var/tmp" || dest == "/run" || dest == "/dev"
+    return kind == "tmpfs" && source == "tmpfs"
+  if dest == "/proc" return kind == "proc" && source == "proc"
+  if dest == "/dev/pts" return kind == "devpts" && source == "devpts" && instance
+  if dest == "/dev/mqueue" return kind == "mqueue" && source == "mqueue"
+  if dest == "/sys" return kind == "sysfs" && source == "sysfs" && ro
+  if dest == "/sys/fs/cgroup" return kind == "cgroup" && source == "cgroup" && ro
+  return 0
+
+# A positive result encodes the first refusal and its index. Before that
+# index, generated inode observations in actions still have to be verified.
+fn oci_mounts record:bytes edit actions:mutbytes -> reason
+  pos = 0
+  expand Field volume
+  expand Field volume_src
+  expand Field static_dir
+  expand Field run
+  # Destinations are consecutive in the frame, in the original mount order.
+  # Keep a cursor over them; comparing against earlier accepted paths cannot
+  # grow beyond the small set of recognized mounts, regardless of input size.
+  destinations = pos
+  for i in ..actions.len
+    width = record.u64le[pos]?
+    pos += 8 + width
+  current = destinations
+  seen_volume = 0
+  for i in ..actions.len
+    before = current
+    expand Field dest current
+    expand Field kind
+    expand Field source
+    expand Number opts
+    ro, instance = 0, 0
+    for j in ..opts
+      expand Field opt
+      if opt == "shared" || opt == "rshared" || opt == "slave" || opt == "rslave" return i * 4 + 1
+      if opt == "ro"
+        ro = 1
+      if opt == "newinstance"
+        instance = 1
+    rule = mount_rule(dest,kind,source,volume,volume_src,static_dir,run,ro,instance)?
+    if !rule return i * 4 + 1
+    previous = destinations
+    while previous < before
+      expand Field earlier previous
+      if earlier == dest return i * 4 + 1
+      if below(earlier,dest)? return i * 4 + 2
+    actions[i] = rule - 1
+    if dest == volume
+      seen_volume = 1
+  guard pos == record.len
+  if !seen_volume return actions.len * 4 + 3
+  return 0
+
+fn volume record:bytes -> yes
+  pos = 0
+  expand Field name
+  expand Field expected
+  expand Field driver
+  expand Field scope
+  expand Field storage_id
+  expand Flag anonymous
+  expand Flag needs_copy
+  expand Flag created
+  expand Flag decoded
+  expand Number options
+  expand Field path
+  expand Field source
+  expand Field volumes
+  if name != expected || driver != "local" || scope != "local" || storage_id != "" || anonymous || needs_copy || !created || !decoded || options return 0
+  if source != path || !below(path,volumes)? return 0
+  start = volumes.len + 1
+  suffix := path[start,path.len - start]?
+  return child(suffix,name,"_data")?
+
+fn storage record:bytes -> reason
+  pos = 0
+  expand Field driver
+  expand Field graph_driver
+  if (driver != "vfs" && driver != "overlay") || graph_driver != driver return 1
+  expand Field graph
+  expand Field id
+  expand Field userdata
+  expand Field config
+  if !below(userdata,graph)? || !child(config,userdata,"config.json")? return 2
+  start = graph.len + 1
+  relative := userdata[start,userdata.len - start]?
+  if driver == "overlay"
+    if !below(relative,"overlay-containers")? return 2
+  else
+    if !below(relative,"vfs-containers")? return 2
+  first = driver.len + 12
+  rest := relative[first,relative.len - first]?
+  if !child(rest,id,"userdata")? return 2
+  return 0
+
+# UpperDir may be nested, but must be canonical, under the approved overlay
+# store, and a digest-named sibling of the effective merged root. A vfs
+# directory is a direct child of graph/vfs/dir, never a nested directory.
+fn layer record:bytes -> reason
+  pos = 0
+  expand Field driver
+  expand Field graph
+  expand Field path
+  expand Field root
+  n = path.len
+  if driver == "overlay"
+    if n < 70 return 1
+    if path[n - 5,5] != "/diff" || path[n - 70] != 47 || !digest(path[n - 69,64])? return 1
+    parent := path[0,n - 5]?
+    if !child(root,parent,"merged")? return 1
+  else
+    if n < 65 || !digest(path[n - 64,64])? || path[n - 65] != 47 return 2
+    parent_vfs := path[0,n - 65]?
+    if !child(parent_vfs,graph,"vfs/dir")? return 2
+  if !absolute_dir(path)? || !below(path,graph)? return 3
+  start = graph.len + 1
+  relative := path[start,n - start]?
+  if !below(relative,driver)? return 3
+  return 0
+
+fn lower path graph:bytes -> yes
+  guard below(path,graph)? else no
+  start = graph.len + 1
+  relative := path[start,path.len - start]?
+  return below(relative,"overlay")?
+  no:
+  return 0
+
+fn external_mount mount path volumes:bytes -> yes
+  if mount == volumes || mount == path || below(mount,path)? return 1
+  return child(path,mount,"_data")?

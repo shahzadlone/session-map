@@ -1,0 +1,4 @@
+places: word
+# One synchronous invocation owns its fds, tar decoder and private staging
+# directory. Only the integer handle crosses into Vive; no Go pointer escapes.
+pub extern c noescape transfer_io handle, operation:bytes arg -> observation = sm_thread_io value

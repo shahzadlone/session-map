@@ -1,0 +1,105 @@
+import host.vive
+places: word
+
+# The only dynamic command fields are the pinned hooks directory (1),
+# full verified container ID (2), and inspected named volume (3). Every
+# literal below is one argv element; nothing is split or shell-interpreted.
+private fn podman h program -> status
+  guard ctr_word(h,0,"--remote=false")?
+  guard ctr_word(h,0,"--default-mounts-file=/dev/null")?
+  guard ctr_word(h,1,"--hooks-dir=")?
+  if program == 1
+    static for word in ["info","--format","json"]
+      guard ctr_word(h,0,word)?
+  else if program == 2
+    guard ctr_word(h,0,"container")?
+    guard ctr_word(h,0,"inspect")?
+    guard ctr_word(h,2,"")?
+  else if program == 3
+    guard ctr_word(h,0,"volume")?
+    guard ctr_word(h,0,"inspect")?
+    guard ctr_word(h,3,"")?
+  else
+    guard program in [4,5]
+    guard ctr_word(h,0,"container")?
+    if program == 4
+      static for word in ["start","--attach","--interactive"]
+        guard ctr_word(h,0,word)?
+    else
+      guard ctr_word(h,0,"attach")?
+    guard ctr_word(h,2,"")?
+  return run_podman(h,program)?
+
+# Called after info, container and volume inspection. The engine report has
+# already fixed the possible storage roots. Verify a local volume before
+# opening the effective spec; verify the spec before deriving the layer pin.
+fn verify_storage h -> status
+  guard check_volume(h)?
+  guard pin_volume(h)?
+  guard read_mountinfo(h)?
+  guard check_storage(h)?
+  guard check_static_dir(h)?
+  guard read_oci(h)?
+  guard check_oci(h)?
+  guard check_layer(h)?
+  guard pin_layers(h)?
+  guard make_review(h)?
+  return 1
+
+# mode = bind (1), inspect (2), or reviewed open (3). Failure at any host
+# observation stops the procedure, without another syscall or publication.
+private fn perform h mode uid -> reason
+  if mode == 1
+    guard create_client(h)?
+  else
+    if use_approval(h)? != 1 return 3
+    # Podman info can initialize storage: check both pinned inodes first.
+    guard check_pinned_dir(h,0)?
+    guard check_pinned_dir(h,1)?
+  if uid == 0 return 4
+  if check_id(h)? != 1 return 5
+  if check_executable(h)? != 1 return 6
+  guard check_hooks(h)?
+  guard podman(h,1)?
+  guard check_engine(h)?
+  # Array observations return count+1; zero is reserved for provider errors.
+  if podman(h,2)? != 2 return 9
+  action = check_container(h)?
+  guard action in [1,2]
+  if podman(h,3)? != 2 return 10
+  guard verify_storage(h)?
+  if mode == 1
+    guard save_approval(h)?
+  else
+    if compare_approval(h)? != 1 return 7
+  if mode == 3
+    guard podman(h,action+3)?                          # exactly one exec
+  else
+    guard print_review(h)?                             # never launches
+  return 0
+
+fn container_command h, verb first:bytes argc uid -> reason
+  if argc < 2 return 1
+  if verb == "bind"
+    count = bind_flags(h)?                             # shared native flag parser
+    if count != 3 return 1                             # two operands + 1
+    mode, entry_offset = 1, 0
+  else if verb == "inspect"
+    if argc != 2 return 1
+    mode, entry_offset = 2, 0
+  else if verb == "open"
+    if argc != 3 || first != "--reviewed" return 1
+    mode, entry_offset = 3, 1
+  else
+    return 1
+  guard lock_store(h)?
+  guard load_map(h)?
+  if select_entry(h,entry_offset)? != 1 return 2
+  guard load_bindings(h)?
+  return perform(h,mode,uid)?
+
+# The picker has already reloaded and compared its selected entry and binding.
+# It still runs the same complete reinspection; a selection is not an approval.
+fn reviewed_open h, kind:bytes uid -> reason
+  if kind != "container" return 8
+  return perform(h,3,uid)?

@@ -1,0 +1,103 @@
+places: word
+arithmetic wrapping
+
+# Compact Patricia trie for validated 64-byte lowercase SHA-256 text. Each
+# distinct digest owns a leaf plus space for the one branch that introduced
+# it. Duplicate references consume no slots. Traversal is bounded by key bits,
+# independent of order or attacker-chosen hash collisions.
+# Header: u32 used, root, missing count. Node: bytes[64] key, u8 flags,
+# u32 left, right, first differing bit. Even links are leaves, odd are branches.
+private fn edge key:bytes bit -> side
+  return (key[bit >> 3] >> (7 - (bit & 7))) & 1
+
+# mark=1 for a packed blob, 2 for a journal reference. Zero means inserted
+# (or already known); otherwise return the slab size needed and change nothing.
+fn inventory_add edit slab:mutbytes, key:bytes mark -> needed
+  guard key.len == 64 && (mark == 1 || mark == 2)
+  if slab.len == 0 return 1296
+  count = slab.u32le[0]
+  root = slab.u32le[4]
+  base = 16 + count * 80
+  guard count <= 0x7fffffff && base <= slab.len
+  if count == 0 goto allocate
+  cursor = root
+  descend:
+  pos = 16 + (cursor >> 1) * 80
+  if (cursor & 1) != 0
+    bit = slab.u32le[pos + 76]
+    side = edge(key, bit)?
+    cursor = slab.u32le[pos + 68 + 4 * side]
+    goto descend
+  # Locate the most significant bit that distinguishes the resident leaf.
+  for i in ..64
+    d = key[i] ^ slab[pos + i]
+    if d != 0
+      clz leading d
+      split = (i * 8) + (leading - 56)
+      goto different
+  flags = slab[pos + 64]
+  if flags == 2 && mark == 1
+    slab.u32le[8] = slab.u32le[8] - 1
+  slab[pos + 64] = flags | mark
+  return 0
+  different:
+  # Find the first branch below the insertion bit. Remember only the link
+  # to be replaced; a split above the old root updates the header itself.
+  link = 4
+  below = root
+  locate:
+  if (below & 1) != 0
+    old = 16 + (below >> 1) * 80
+    old_bit = slab.u32le[old + 76]
+    if old_bit < split
+      side = edge(key, old_bit)?
+      link = old + 68 + 4 * side
+      below = slab.u32le[link]
+      goto locate
+  guard slab.len - base >= 80 else grow
+  side = edge(key, split)?
+  slab.u32le[base + 68 + 4 * side] = count << 1
+  slab.u32le[base + 68 + 4 * (1 ^ side)] = below
+  slab.u32le[base + 76] = split
+  slab.u32le[link] = (count << 1) | 1
+  allocate:
+  guard slab.len - base >= 80 else grow
+  for lane in ..8
+    at = lane * 8
+    slab.u64le[base + at] = key.u64le[at]
+  slab[base + 64] = mark
+  slab.u32le[0] = count + 1
+  if mark == 2
+    slab.u32le[8] = slab.u32le[8] + 1
+  return 0
+  grow:
+  return 16 + (count * 160)
+
+# Enumerate only referenced-but-not-packed keys in byte order. The first
+# zero-sized output probes the precise requirement without walking the trie.
+fn inventory_missing slab:bytes edit dst:mutbytes -> size
+  if slab.len == 0 return 0
+  n = slab.u32le[8] * 64
+  if dst.len < n || n == 0 return n
+  pending:word[512] := ..0
+  depth = 0
+  written = 0
+  cursor = slab.u32le[4]
+  walk:
+  pos = 16 + (cursor >> 1) * 80
+  if (cursor & 1) != 0
+    pending[depth] = slab.u32le[pos + 72]
+    depth++
+    cursor = slab.u32le[pos + 68]
+    goto walk
+  if slab[pos + 64] == 2
+    for lane in ..8
+      at = lane * 8
+      dst.u64le[written + at] = slab.u64le[pos + at]
+    written += 64
+  if depth != 0
+    depth--
+    cursor = pending[depth]
+    goto walk
+  guard written == n
+  return written

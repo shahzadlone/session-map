@@ -1,0 +1,8 @@
+places: word
+# All host state lives under one call-scoped cgo handle. No borrowed slice or
+# callback handle is retained after the command returns.
+static for op in [bind_flags,lock_store,load_map,load_bindings,create_client,use_approval,check_id,check_executable,check_hooks,check_engine,check_container,check_volume,pin_volume,read_mountinfo,check_storage,check_static_dir,read_oci,check_oci,check_layer,pin_layers,make_review,save_approval,compare_approval,print_review]
+  pub extern c noescape op h -> result = sm_ctr_{op} value
+static for op in [select_entry,check_pinned_dir,run_podman]
+  pub extern c noescape op h arg -> result = sm_ctr_{op} value
+pub extern c noescape ctr_word h field, prefix:bytes -> result = sm_ctr_word value
