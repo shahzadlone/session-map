@@ -1,0 +1,8 @@
+[package]
+name = "argv"
+version = "1"
+sources = ["lib.vive"]
+
+[exports]
+option = "vive_sm_argv_option"
+command = "vive_sm_argv_command"

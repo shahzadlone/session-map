@@ -1,0 +1,50 @@
+places: word
+
+# One option decision over a borrowed argv element. Never concatenate, split
+# on whitespace, or reinterpret a following string value as another option.
+# A schema row is [u64le name length, u8 isBool, name bytes]. The result is
+# (action, number of argv elements consumed, binding index, start, end).
+# Byte offsets refer to the original element, also on diagnostic paths.
+fn option schema arg:bytes remaining -> action consumed slot start end
+  if arg.len < 2 || arg[0] != 45 return 0, 0, 0, 0, 0
+  first = 1
+  if arg[1] == 45
+    if arg.len == 2 return 0, 1, 0, 0, 0
+    first = 2
+  if arg[first]? in [45, 61] return 1, 0, 0, 0, 0
+  split = first + 1
+  while split < arg.len
+    if arg[split]? == 61 break
+    split++
+  name := arg[first,split-first]?
+  pos, index = 0, 0
+  while pos < schema.len
+    n = schema.u64le[pos]?
+    kind = schema[pos+8]?
+    pos += 9
+    declared := schema[pos,n]?
+    if declared == name
+      if kind == 0
+        if split < arg.len return 5, 1, index, split+1, arg.len
+        if remaining > 1 return 6, 2, index, 0, 0
+        return 4, 1, index, first, split
+      if split == arg.len return 7, 1, index, 0, 0
+      begin = split + 1
+      value := arg[begin,arg.len-begin]?
+      static for truth in ["1", "t", "T", "TRUE", "true", "True"]
+        if value == truth return 7, 1, index, 0, 0
+      static for falsity in ["0", "f", "F", "FALSE", "false", "False"]
+        if value == falsity return 8, 1, index, 0, 0
+      return 9, 1, index, begin, arg.len
+    pos += n
+    index++
+  if name == "help" || name == "h" return 2, 1, 0, 0, 0
+  return 3, 1, 0, first, split
+
+# After option termination a lone help or --help still requests usage. With
+# extra operands it is just a verb and is routed like any other command.
+fn command first:bytes remaining -> kind
+  if remaining == 0 return 0
+  if remaining == 1
+    if first == "help" || first == "--help" return 1
+  return 2

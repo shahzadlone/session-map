@@ -1,0 +1,16 @@
+[package]
+name = "tree"
+version = "1"
+sources = ["lib.vive"]
+
+[exports]
+entry_id = "vive_sm_tree_entry_id"
+digest = "vive_sm_tree_digest"
+bay_id = "vive_sm_tree_bay_id"
+map_shape = "vive_sm_tree_map_shape"
+validate = "vive_sm_tree_validate"
+inventory_shape = "vive_sm_tree_inventory_shape"
+fork_id = "vive_sm_tree_fork_id"
+inventory = "vive_sm_tree_inventory"
+select_fork = "vive_sm_tree_select_fork"
+binding_approval = "vive_sm_tree_binding_approval"

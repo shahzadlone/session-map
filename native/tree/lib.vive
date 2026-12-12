@@ -1,0 +1,140 @@
+# Host strings are interned by byte equality. Zero denotes the empty string.
+# All indexes and packed row cells use explicit little-endian 32-bit offsets.
+places: word
+
+private fn lower_hex src:bytes width =>
+  if src.len != width return 0
+  for i in ..width
+    c = src[i]
+    if (c < 48 || c > 57) && (c < 97 || c > 102) return 0
+  return 1
+
+fn entry_id src:bytes
+  guard lower_hex(src, 32)? != 0
+
+fn digest src:bytes
+  guard lower_hex(src, 64)? != 0
+
+private fn slug src:bytes =>
+  n = src.len
+  if n == 0 || n > 64 return 0
+  if src[0] < 97 || src[0] > 122 return 0
+  for i in 1..n
+    c = src[i]
+    if (c < 97 || c > 122) && (c < 48 || c > 57) && c != 95 && c != 45 return 0
+  return 1
+
+fn bay_id src:bytes
+  guard slug(src)? != 0
+
+fn map_shape version array count
+  guard version == 1, array != 0, count <= 10000
+
+private fn spelling text:bytes bounds:bytes token -> part:bytes@text
+  start = bounds.u32le[token * 4]
+  stop = bounds.u32le[token * 4 + 4]
+  return text[start,stop - start]
+
+# Row: entry ID, parent ID, Bay ID, recipe digest, kind, name validity,
+# parsed URL state (0 absent, 1 refused by URL parser/policy, 2 public).
+# Kind: 1 group, 2 local, 3 container, 4 Bay, 0 unrecognized.
+# by_id holds one-based row numbers. Group parents may occur after children.
+# Return row * 16 + diagnosis, or zero for a valid map.
+fn validate rows:bytes text:bytes bounds:bytes edit by_id:mutbytes edit bays:mutbytes -> problem
+  guard rows.len % 28 == 0
+  count = rows.len / 28
+  for i in ..count
+    at = i * 28
+    id = rows.u32le[at]
+    if lower_hex(spelling(text, bounds, id)?, 32)? == 0 || rows.u32le[at + 20] == 0 return i * 16 + 1
+    if by_id.u32le[id * 4] != 0 return i * 16 + 2
+    by_id.u32le[id * 4] = i + 1
+    kind = rows.u32le[at + 16]
+    bay = rows.u32le[at + 8]
+    pin = rows.u32le[at + 12]
+    repo = rows.u32le[at + 24]
+    if kind == 4
+      if slug(spelling(text, bounds, bay)?)? == 0 || bays[bay] != 0 return i * 16 + 4
+      bays[bay] = 1
+      if pin != 0 || repo != 0
+        if repo != 2 || lower_hex(spelling(text, bounds, pin)?, 64)? == 0 return i * 16 + 5
+    else
+      if kind < 1 || kind > 3 return i * 16 + 6
+      if bay != 0 || pin != 0 || repo != 0 return i * 16 + 3
+  for i in ..count
+    row = i
+    depth = 0
+    loop:
+    parent = rows.u32le[row * 28 + 4]
+    if parent != 0
+      next = by_id.u32le[parent * 4]
+      if next == 0 return row * 16 + 7
+      next = next - 1
+      if rows.u32le[next * 28 + 16] != 1 return row * 16 + 7
+      if depth >= 64 return row * 16 + 8
+      row = next
+      depth++
+      goto loop
+  return 0
+
+fn inventory_shape backup destination count
+  guard backup != 0, destination == 0, count > 0, count <= 256
+
+# Both fields must start with a lowercase letter; the prefix is nonempty in
+# this command. Check before allocating any concatenated project IDs.
+fn fork_id prefix:bytes project:bytes
+  guard slug(prefix)? != 0, slug(project)? != 0, prefix.len + project.len <= 64
+
+# Inventory rows: original token and token after prefixing. The raw-ID error
+# from the row adapter is encoded as token 0. Check every ID before looking
+# for collisions so the inventory's first diagnosis is independent of map I/O.
+fn inventory projects:bytes edit seen:mutbytes -> problem
+  guard projects.len % 8 == 0
+  n = projects.len / 8
+  for i in ..n
+    id = projects.u32le[i * 8]
+    if id == 0 || seen[id] != 0 return i * 16 + 1
+    seen[id] = 1
+  for i in ..n
+    target = projects.u32le[i * 8 + 4]
+    if seen[target] != 0 return i * 16 + 2
+  return 0
+
+# Mark matching leaves (2: rewrite Bay ID and erase recipe) and their
+# ancestor closure (1: copy group). Stop where two restored routes meet.
+# Only rows from validate may be used, and validate never authorizes a launch.
+fn select_fork rows:bytes by_id:bytes projects:bytes edit wanted:mutbytes edit keep:mutbytes -> matched
+  guard rows.len % 28 == 0, projects.len % 4 == 0
+  for i in ..(projects.len / 4)
+    id = projects.u32le[i * 4]
+    if id != 0
+      wanted[id] = 1
+  matches = 0
+  for i in ..(rows.len / 28)
+    at = i * 28
+    if rows.u32le[at + 16] == 4 && wanted[rows.u32le[at + 8]] != 0
+      keep[i] = 2
+      matches++
+      row = i
+      loop:
+      parent = rows.u32le[row * 28 + 4]
+      if parent != 0
+        row = by_id.u32le[parent * 4] - 1
+        if keep[row] == 0
+          keep[row] = 1
+          goto loop
+  return matches
+
+# Private binding validation: each authority has a disjoint shape. Path
+# state is 0 for absent, 1 for relative, 2 for absolute. The Go adapter owns
+# host path, parsed URL and live container evidence, not kind precedence.
+fn binding_approval id:bytes bay:bytes pin:bytes container container_ok recipe path_abs repo_ok thread dir argv -> problem
+  if lower_hex(id, 32)? == 0 return 1
+  if container != 0
+    if dir != 0 || argv != 0 || recipe != 0 || thread != 0 || container_ok == 0 return 2
+  else
+    if recipe != 0
+      if thread != 0 || dir != 0 || argv != 0 || path_abs == 0 || repo_ok == 0 || slug(bay)? == 0 || lower_hex(pin, 64)? == 0 return 3
+    else
+      if dir != 2 || argv != 2 return 4
+  return 0
