@@ -1,0 +1,23 @@
+module planner;
+
+domain Kind = 0..3;
+domain State = 0..6;
+domain Action = 0..6;
+
+pub decide(kind:Kind, state:State, approved:Bool) -> Action {
+  // Local unconfined requires a machine binding, never Bay evidence.
+  if kind == 1 {
+    return if approved then 1 else 0;
+  }
+  if kind == 2 {
+    if state == 1 { return 2; } // Verified running: attach.
+    if state == 2 { return 3; } // Verified stopped: resume.
+    if state == 3 { return 5; } // Registered, disk missing: restore.
+    if state == 4 { return 4; } // Absent, pinned recipe: offer only.
+  }
+  // A container binding authorizes inspection, not a fresh start.
+  if kind == 3 {
+    return if approved then 6 else 0;
+  }
+  return 0;
+}
