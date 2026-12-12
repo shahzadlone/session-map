@@ -25,8 +25,8 @@ func TestMain(m *testing.M) {
 				fmt.Println(`[{"version":1,"id":"api","phase":"stopped"},{"version":1,"id":"gap","phase":"failed"}]`)
 			case slices.Equal(os.Args[1:], []string{"doctor"}):
 				fmt.Println(`{"version":1,"missing":["gap"]}`)
-			case slices.Equal(os.Args[1:], []string{"open", "--id", "fresh"}):
-				fmt.Println("received: open --id fresh")
+			case slices.Equal(os.Args[1:], []string{"plan", "--json", "api"}):
+				fmt.Println(`{"version":1,"id":"api","decision":"cold_open","runtime":"stopped"}`)
 			case slices.Equal(os.Args[1:], []string{"enroll", "--recipe", "/proc/self/fd/3", "--repo", recipeRepo, "fresh"}):
 				// Swap the original after validation and before reading the passed file.
 				if err := os.WriteFile(filepath.Join(filepath.Dir(os.Args[0]), "reviewed.json"), []byte("substituted recipe"), 0600); err != nil {

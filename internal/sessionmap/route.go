@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/shahzadlone/session-map/internal/viveplan"
 )
 
 func validBindingText(cwd string, argv []string) bool {
@@ -40,18 +42,34 @@ func bayPath() (string, error) {
 	}
 	return p, nil
 }
-func launch(e entry, b map[string]binding) error {
+func (s store) launch(e entry, b map[string]binding) error {
 	switch e.Kind {
 	case "bay":
+		plan := s.planEntry(e, b[e.ID])
+		if plan.code != viveplan.AttachBay && plan.code != viveplan.ResumeBay {
+			return fmt.Errorf("%s: %s", plan.Action, plan.Reason)
+		}
 		p, err := bayPath()
 		if err != nil {
 			return err
 		}
 		return syscall.Exec(p, []string{p, "open", "--id", e.Bay}, os.Environ())
+	case "container":
+		return errors.New("inspect the container and use container open --reviewed, or review in the picker")
 	case "local":
 		v := b[e.ID]
 		if !v.local() {
 			return fmt.Errorf("no machine-local binding for %q", e.Name)
+		}
+		if v.ThreadID != "" {
+			if err := checkThreadBinding(v); err != nil {
+				return err
+			}
+			lease, err := s.threadLease(v.ThreadID)
+			if err != nil {
+				return err
+			}
+			defer lease.Close()
 		}
 		if err := os.Chdir(v.Dir); err != nil {
 			return err

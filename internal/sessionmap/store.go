@@ -33,12 +33,14 @@ type tree struct {
 	Entries []entry `json:"entries"`
 }
 type binding struct {
-	Dir    string          `json:"cwd,omitempty"`
-	Argv   []string        `json:"argv,omitempty"`
-	Recipe *recipeApproval `json:"recipe,omitempty"`
+	Dir       string             `json:"cwd,omitempty"`
+	Argv      []string           `json:"argv,omitempty"`
+	Recipe    *recipeApproval    `json:"recipe,omitempty"`
+	ThreadID  string             `json:"omp_session_id,omitempty"`
+	Container *containerApproval `json:"container,omitempty"`
 }
 
-func (b binding) local() bool { return b.Recipe == nil && len(b.Argv) != 0 }
+func (b binding) local() bool { return b.Recipe == nil && b.Container == nil && len(b.Argv) != 0 }
 
 type store struct{ path, private string }
 
@@ -78,7 +80,7 @@ func (t *tree) validate() error {
 		}
 		byID[e.ID] = e
 		switch e.Kind {
-		case "group", "local":
+		case "group", "local", "container":
 			if e.Bay != "" || e.Repo != "" || e.Digest != "" {
 				return errors.New("bay_id, repo and recipe_sha256 belong only on Bay entries")
 			}
@@ -219,8 +221,12 @@ func (s store) bindings() (map[string]binding, error) {
 			if !opaque.MatchString(id) {
 				return nil, errors.New("invalid binding ID")
 			}
-			if a := v.Recipe; a != nil {
-				if v.Dir != "" || len(v.Argv) != 0 || !filepath.IsAbs(a.Path) || !publicRepo(a.Repo) || !slug.MatchString(a.Bay) || !digestPattern.MatchString(a.Digest) {
+			if a := v.Container; a != nil {
+				if v.Dir != "" || len(v.Argv) != 0 || v.Recipe != nil || v.ThreadID != "" || !a.valid() {
+					return nil, errors.New("invalid container approval")
+				}
+			} else if a := v.Recipe; a != nil {
+				if v.ThreadID != "" || v.Dir != "" || len(v.Argv) != 0 || !filepath.IsAbs(a.Path) || !publicRepo(a.Repo) || !slug.MatchString(a.Bay) || !digestPattern.MatchString(a.Digest) {
 					return nil, errors.New("invalid recipe approval")
 				}
 			} else if !filepath.IsAbs(v.Dir) || len(v.Argv) == 0 || !filepath.IsAbs(v.Argv[0]) {

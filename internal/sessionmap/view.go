@@ -2,6 +2,7 @@ package sessionmap
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"unicode"
@@ -24,10 +25,15 @@ type view struct {
 	cursor, offset         int
 	query, notice, confirm string
 	editing                bool
+	color                  bool
+	focusTarget            func(string) error
+	previewPlan            func(string) (routePlan, error)
+	preview                *routePlan
 }
 
 func newView(t *tree, b map[string]binding) *view {
-	v := &view{tree: t, bindings: b, expanded: map[string]bool{}}
+	term := os.Getenv("TERM")
+	v := &view{tree: t, bindings: b, expanded: map[string]bool{}, color: os.Getenv("NO_COLOR") == "" && term != "" && term != "dumb"}
 	v.childrenIndex()
 	return v
 }
@@ -71,6 +77,11 @@ func (v *view) status(e entry) string {
 			}
 		}
 		return "BAY " + e.Bay + " · " + p
+	case "container":
+		if v.bindings[e.ID].Container != nil {
+			return "ROOTLESS CONTAINER · bound"
+		}
+		return "ROOTLESS CONTAINER · unbound"
 	case "local":
 		if v.bindings[e.ID].local() {
 			return "LOCAL UNCONFINED"
@@ -110,6 +121,12 @@ func (v *view) homeFilter() { v.visible = nil; v.cursor = 0; v.offset = 0 }
 func (v *view) key(k string) (id string, done bool) {
 	if k == "interrupt" {
 		return "", true
+	}
+	if v.preview != nil {
+		if k == "escape" || k == "p" || k == "q" || k == "enter" {
+			v.preview = nil
+		}
+		return
 	}
 	if v.confirm != "" {
 		switch k {
@@ -162,6 +179,23 @@ func (v *view) key(k string) (id string, done bool) {
 		v.editing = true
 	case "r":
 		v.refresh()
+	case "p":
+		if len(rows) > 0 {
+			p, err := v.previewPlan(rows[v.cursor].e.ID)
+			if err != nil {
+				v.notice = "Preview unavailable; reopen the map"
+			} else {
+				v.preview = &p
+			}
+		}
+	case "f":
+		if len(rows) > 0 && rows[v.cursor].e.Kind != "group" {
+			if err := v.focusTarget(rows[v.cursor].e.ID); err != nil {
+				v.notice = "Focus unavailable · inspect or pin the intended pane"
+			} else {
+				return "", true
+			}
+		}
 	case "n":
 		if len(rows) == 0 {
 			return
@@ -223,6 +257,12 @@ func (v *view) key(k string) (id string, done bool) {
 					v.expanded[e.ID] = !v.expanded[e.ID]
 					v.visible = nil
 				}
+			case "container":
+				if v.bindings[e.ID].Container == nil {
+					v.notice = "No container approval: use session-map container bind"
+				} else {
+					v.confirm = e.ID
+				}
 			case "local":
 				if !v.bindings[e.ID].local() {
 					v.notice = "No local authorization: use session-map bind"
@@ -230,7 +270,13 @@ func (v *view) key(k string) (id string, done bool) {
 					v.confirm = e.ID
 				}
 			case "bay":
-				return e.ID, true
+				if v.phases != nil && v.phases[e.Bay] == "" {
+					v.notice = "Not enrolled here. Restore prior work, or press n for a pinned fresh recipe."
+				} else if v.missing[e.Bay] {
+					v.notice = "Registered disk missing. Restore a verified backup."
+				} else {
+					return e.ID, true
+				}
 			}
 		}
 	}
@@ -241,7 +287,7 @@ func (v *view) key(k string) (id string, done bool) {
 func (v *view) frame(height, width int) string {
 	var b strings.Builder
 	b.WriteString("\x1b[H\x1b[2J")
-	line := func(y int, s string) {
+	paint := func(y int, s, style string) {
 		if y < 1 || y > height {
 			return
 		}
@@ -258,16 +304,49 @@ func (v *view) frame(height, width int) string {
 			}
 			cells += cost
 		}
-		b.WriteString(s)
+		if v.color && style != "" {
+			b.WriteString(style)
+			b.WriteString(s)
+			b.WriteString("\x1b[0m")
+		} else {
+			b.WriteString(s)
+		}
 	}
+	const title = "\x1b[1;36m"
+	const caution = "\x1b[1;33m"
+	line := func(y int, s string) { paint(y, s, "") }
 	if height < 5 || width < 24 {
 		line(1, "Resize terminal (min 24x5)")
+		return b.String()
+	}
+	if p := v.preview; p != nil {
+		paint(1, "ROUTE PREVIEW   /   "+p.Name, title)
+		paint(2, p.Boundary+"  /  "+p.Action, caution)
+		y, text := 3, ""
+		for _, word := range strings.Fields(p.Reason) {
+			if text != "" && len(text)+1+len(word) >= width {
+				if y < height-1 {
+					line(y, text)
+				}
+				y++
+				text = ""
+			}
+			if text != "" {
+				text += " "
+			}
+			text += word
+		}
+		if y < height-1 {
+			line(y, text)
+		}
+		line(height-1, "Source: "+p.Source+" · "+p.ObservedAt.Format("15:04:05 UTC"))
+		line(height, "Esc back · Nothing launched")
 		return b.String()
 	}
 	if v.confirm != "" {
 		if v.fresh {
 			e := v.tree.Entries[v.tree.index(v.confirm)]
-			line(1, "FRESH ENROLLMENT - not a restore")
+			paint(1, "FRESH ENROLLMENT - not a restore", caution)
 			line(2, "Bay: "+e.Bay)
 			line(3, "Repo: "+e.Repo)
 			line(4, "SHA256: "+e.Digest)
@@ -275,7 +354,14 @@ func (v *view) frame(height, width int) string {
 			return b.String()
 		}
 		bind := v.bindings[v.confirm]
-		line(1, "UNCONFINED LOCAL LAUNCH")
+		if a := bind.Container; a != nil {
+			paint(1, "ROOTLESS CONTAINER   /   SHARED HOST KERNEL", caution)
+			line(2, "ID: "+a.containerID())
+			line(3, "Volume: "+strconv.QuoteToASCII(a.Volume)+" at "+strconv.QuoteToASCII(a.Destination))
+			line(height, "Enter: recheck and attach   Esc: cancel")
+			return b.String()
+		}
+		paint(1, "UNCONFINED LOCAL LAUNCH", caution)
 		line(2, "cwd: "+strconv.QuoteToASCII(bind.Dir))
 		argv := make([]string, len(bind.Argv))
 		for i, arg := range bind.Argv {
@@ -289,8 +375,11 @@ func (v *view) frame(height, width int) string {
 	if v.query != "" || v.editing {
 		head += "   /" + v.query
 	}
-	line(1, head)
 	rows := v.rows()
+	if width >= 52 {
+		head += fmt.Sprintf("    /    %d visible", len(rows))
+	}
+	paint(1, head, title)
 	page := height - 3
 	if v.cursor < v.offset {
 		v.offset = v.cursor
@@ -299,7 +388,11 @@ func (v *view) frame(height, width int) string {
 		v.offset = v.cursor - page + 1
 	}
 	if len(rows) == 0 {
-		line(2, "(no entries match)")
+		if len(v.tree.Entries) == 0 {
+			line(2, "Empty map · add a group or a project to begin")
+		} else {
+			line(2, "No matches · Esc clears the filter")
+		}
 	}
 	for i := v.offset; i < len(rows) && i < v.offset+page; i++ {
 		r := rows[i]
@@ -317,17 +410,25 @@ func (v *view) frame(height, width int) string {
 		default:
 			kind = "[" + kind + "]"
 		}
-		line(2+i-v.offset, arrow+strings.Repeat("  ", min(r.depth, 4))+kind+" "+r.e.Name)
+		style := ""
+		if i == v.cursor {
+			style = "\x1b[7m"
+		}
+		paint(2+i-v.offset, arrow+strings.Repeat("  ", min(r.depth, 4))+kind+" "+r.e.Name, style)
 	}
 	if v.notice != "" {
-		line(height-1, v.notice)
+		paint(height-1, v.notice, caution)
 	} else if len(rows) > 0 {
 		line(height-1, "ID "+rows[v.cursor].e.ID)
 	}
 	if v.editing {
 		line(height, "Filter: type · Enter apply · Esc clear")
 	} else {
-		line(height, "↑↓ move · ←→ tree · / filter · Enter open · n fresh · r refresh · q quit")
+		if width < 64 {
+			line(height, "Enter open  p plan  / find  q quit")
+		} else {
+			line(height, "Enter open  p plan  f focus  / find  n fresh  r refresh  q quit")
+		}
 	}
 	return b.String()
 }

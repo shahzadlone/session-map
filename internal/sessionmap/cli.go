@@ -18,10 +18,11 @@ const usage = `session-map [--map FILE] [COMMAND]
   (no command)                       open the terminal tree in this pane
   init                               create an empty map
   list [--json]                      list entries and current status
-  add [--parent GROUP] group NAME | local NAME | bay NAME BAY_ID
+  plan ENTRY [--json]                 preview route and boundary; never opens
+  add [--parent GROUP] group NAME | local NAME | container NAME | bay NAME BAY_ID
   rename ENTRY NAME                  change the display name
   reparent ENTRY [GROUP]             move to a group, or to the root
-  retarget ENTRY local | bay BAY_ID    change target without changing entry ID
+  retarget ENTRY local | container | bay BAY_ID    change target without changing entry ID
   remove ENTRY                       remove a leaf or empty group
   recipe (--repo HTTPS_URL --digest SHA256 | --clear) ENTRY
   bind-recipe ENTRY /ABS/REVIEWED_RECIPE     approve local bytes for fresh enrollment
@@ -30,6 +31,9 @@ const usage = `session-map [--map FILE] [COMMAND]
   bind ENTRY DIR -- /ABS/PROGRAM [ARG ...]  authorize a local launch
   unbind ENTRY | bindings            revoke or inspect local authorizations
   import-folders [--parent GROUP] [--apply] DIR   preview or add unbound entries
+  thread ...                         bind or transfer an exact local OMP conversation
+  presenter pin|inspect|focus|unpin ...     link a live pane on this machine
+  container bind|inspect|open ...     review and enter a rootless Podman container
   open ENTRY                         open the target in the current terminal`
 
 func flags(name string) *flag.FlagSet {
@@ -83,6 +87,14 @@ func (s store) command(cmd string, args []string, out io.Writer) error {
 		})
 	}
 	switch cmd {
+	case "plan":
+		return s.planCommand(args, out)
+	case "thread":
+		return s.threadCommand(cmd, args, out)
+	case "presenter":
+		return s.presenterCommand(args, out)
+	case "container":
+		return s.containerCommand(args, out)
 	case "fork-map":
 		return s.forkMap(args, out)
 	case "tui", "open", "list", "bindings", "enroll":
@@ -117,12 +129,14 @@ func (s store) command(cmd string, args []string, out io.Writer) error {
 			if i < 0 {
 				return errors.New("entry not found")
 			}
-			return launch(t.Entries[i], b)
+			return s.launch(t.Entries[i], b)
 		case "tui":
 			if len(args) != 0 {
 				return bad()
 			}
 			v := newView(&t, b)
+			v.previewPlan = s.plan
+			v.focusTarget = func(id string) error { return s.presenterCommand([]string{"focus", id}, io.Discard) }
 			id, err := pick(v, os.Stdin, os.Stdout)
 			if err != nil || id == "" {
 				return err
@@ -208,7 +222,7 @@ func (s store) command(cmd string, args []string, out io.Writer) error {
 				return nil
 			}
 			if cmd == "add" {
-				if !(len(args) == 2 && (args[0] == "local" || args[0] == "group") || len(args) == 3 && args[0] == "bay") {
+				if !(len(args) == 2 && (args[0] == "local" || args[0] == "group" || args[0] == "container") || len(args) == 3 && args[0] == "bay") {
 					return bad()
 				}
 				bay := ""
@@ -279,7 +293,7 @@ func (s store) command(cmd string, args []string, out io.Writer) error {
 					e.Parent = args[1]
 				}
 			case "retarget":
-				if e.Kind == "group" || !(len(args) == 2 && args[1] == "local" || len(args) == 3 && args[1] == "bay") {
+				if e.Kind == "group" || !(len(args) == 2 && (args[1] == "local" || args[1] == "container") || len(args) == 3 && args[1] == "bay") {
 					return bad()
 				}
 				if e.Kind != args[1] || (len(args) == 3 && e.Bay != args[2]) {
@@ -357,6 +371,9 @@ func (s store) command(cmd string, args []string, out io.Writer) error {
 		// On an interrupted remove/retarget, losing an authorization is safer
 		// than leaving an obsolete authorization usable by a recycled ID.
 		if revoke != "" {
+			if err = s.clearPresenterPin(revoke); err != nil {
+				return err
+			}
 			if err = s.revoke(revoke); err != nil {
 				return err
 			}
@@ -392,16 +409,22 @@ func (s store) openSelection(selected entry, previous map[string]binding) error 
 	if i < 0 || t.Entries[i].Kind != selected.Kind || t.Entries[i].Bay != selected.Bay {
 		return errors.New("target changed; reopen the picker")
 	}
-	if selected.Kind == "local" {
+	if selected.Kind == "container" || selected.Kind == "local" {
 		current, err := s.bindings()
 		if err != nil {
 			return err
 		}
 		old := previous[selected.ID]
 		now, ok := current[selected.ID]
-		if !ok || old.Dir != now.Dir || !slices.Equal(old.Argv, now.Argv) {
+		if selected.Kind == "container" {
+			if !ok || old.Container == nil || now.Container == nil || *old.Container != *now.Container {
+				return errors.New("container approval changed; reopen the picker")
+			}
+			return launchContainer(selected, now.Container)
+		}
+		if !ok || old.ThreadID != now.ThreadID || old.Dir != now.Dir || !slices.Equal(old.Argv, now.Argv) {
 			return errors.New("launch authorization changed; reopen the picker")
 		}
 	}
-	return launch(selected, previous)
+	return s.launch(selected, previous)
 }

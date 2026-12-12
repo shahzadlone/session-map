@@ -162,6 +162,7 @@ func TestRecipePaneEnterNeverEnrolls(t *testing.T) {
 	p := startPane(t, s, bay)
 	p.until(t, "recipe-only (fresh)")
 	p.send(t, "\r")
-	p.until(t, "received: open --id fresh")
+	p.until(t, "Not enrolled here.")
+	p.send(t, "q")
 	p.finish(t)
 }

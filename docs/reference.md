@@ -43,9 +43,19 @@ session-map
 | Enter | Apply a filter while editing; otherwise toggle a group or open a leaf. A bound local target shows cwd and argv and requires a second Enter. |
 | `n`, then `y` | Review and confirm **fresh enrollment**, only for a recipe-only project with matching local approval. Enter cannot confirm enrollment. Esc cancels. |
 | Esc | Cancel a local launch, or clear the filter. Clearing restores normal expansion. |
+| `p` | Read-only route preview: boundary, proposed action, reason, source and observation time. Esc, Enter or `p` returns to the tree **without launching**. |
+| `f` | Focus an explicitly pinned Herdr pane or Rex block. Failure leaves the picker open; there is no launch fallback. |
 | `r`, `q`, Ctrl-C | Refresh Bay status, quit, or cancel the picker. |
 
 The tree uses an alternate screen. On selection it restores the terminal, leaves the alternate screen, then executes the target in the same pane; exiting the target returns to the calling shell. `session-map open ENTRY` skips the picker/second confirmation and uses the same routing and machine authorization. Herdr detach and Bay guest persistence are different operations: [Herdr's session state reference](https://herdr.dev/tui/docs/session-state/) describes what survives a detach or server restart. Session Map does not capture or replay terminal history.
+
+## Preview before you open
+
+`session-map plan ENTRY` prints a human-readable result; `session-map plan ENTRY --json` prints a versioned observation (`id`, `name`, `boundary`, `action`, `reason`, `source`, `observed_at`). A valid refusal is a successful observation, not a CLI error. Scripts must read `action`. No transcript body, argv, token, or filesystem path belongs in the report; choose a non-secret display name. A preview is not a lease or reusable permission.
+
+For Bay, a registered ID is checked with `bay plan --json PROJECT`. The Vive policy reconciles the native runtime with Bay's ownership/open decision. `attach` means a running guest, not proof of an active conversation. `resume` means a cold open of an existing disk, not proof that an interrupted turn will replay. `restore-required` never starts a guest. `fresh-enrollment-available` is only an offer; the separate `enroll --fresh` flow still requires exact machine approval. Unknown or contradictory evidence yields `refuse`.
+
+A host binding reports `local-launch` and stays explicitly unconfined. A bound Podman entry reports `inspect-required`: run `container inspect ENTRY` for a fresh review of its container and storage, not a cached runtime guess. There is no cross-host inventory scan. Opening an existing terminal via `f` and opening a project via Enter are distinct operations.
 
 ## Edit without changing identity
 
@@ -61,7 +71,7 @@ session-map remove "$notes"           # rejects non-empty groups
 
 Renaming/reparenting preserves the entry ID and its binding. `retarget` changes only routing: it neither migrates files/conversations nor enrolls or deletes a VM. Removing a local entry drops its binding, not its files. The CLI rejects duplicate IDs, duplicate Bay project targets, missing/non-group parents and cycles. A map is capped at 4 MiB, 10,000 entries, and 64 nested groups. CLI writes serialize and atomically replace the file. `init` will not overwrite anything.
 
-For a shareable starting point, copy [work.json](../examples/maps/work.json). The v1 top-level fields are `version: 1` and `entries` (array). Each entry has `id`, `name`, `kind` (`group`, `bay`, `local`), optional `parent` (a group ID), and `bay_id` for Bay targets. Bay leaves may also carry a `repo` HTTPS URL and `recipe_sha256` pin together. **No host path, argv, checkout, recipe body, or hook belongs in the portable map.** Unknown fields are rejected.
+For a shareable starting point, copy [work.json](../examples/maps/work.json). The v1 top-level fields are `version: 1` and `entries` (array). Each entry has `id`, `name`, `kind` (`group`, `bay`, `local`, `container`), optional `parent` (a group ID), and `bay_id` for Bay targets. Older clients refuse maps containing the new `container` kind. Bay leaves may also carry a `repo` HTTPS URL and `recipe_sha256` pin together. **No host path, argv, checkout, recipe body, container/volume ID, pane ID, or hook belongs in the portable map.** Unknown fields are rejected.
 
 ## Authorize local execution on this machine
 
@@ -128,6 +138,14 @@ session-map open "$api"
 
 ## Bay status and routing
 
-The picker calls `bay list --json` only if the map includes a Bay target, on listing, TUI start, or manual refresh. It consumes an array with `id` and `phase`. An absent project is `recipe-only (fresh)` if it has pinned recipe metadata, otherwise `not enrolled`. A missing executable, timeout, or malformed/failed list is `unavailable`, not `stopped`. For registered map targets the picker also requests one `bay doctor` inventory; verified missing disks are labeled `missing disk (registered)`, never recipe-only. Without a disk inventory the phase is only **what the registry reports**, not independent proof that the disk exists. Ordinary Enter / `open` always invokes `bay open --id PROJECT` even if the last status read was unavailable. A failure never falls back to local execution or a fresh clone. Set `SESSION_MAP_BAY=/absolute/path/to/bay` to override the executable resolved on your trusted host `PATH`.
+Listing, TUI startup and manual refresh call `bay list --json` only if the map includes Bay routes. One `bay doctor` inventory checks for missing registered disks. An absent ID with recipe metadata is `recipe-only (fresh)`; other absent IDs are `not enrolled`. Without an inventory the displayed phase is **only the registry's report**. Enter / `open` now requires the project's current `bay plan --json PROJECT` result to allow a cold open or attachment **before** handing off to `bay open --id PROJECT`. An unavailable or older Bay that cannot provide that evidence is refused. No failure falls back to local execution or a fresh clone. Set `SESSION_MAP_BAY=/absolute/path/to/bay` to override the executable resolved on your trusted host `PATH`.
 
-Run `make check test` in this repository. The tests use fresh map/state directories and Linux PTYs; local handoff runs a real program. The Bay CLI contract test records the exact list/open call without creating a VM. Terminal implementation references: [termios(3)](https://man7.org/linux/man-pages/man3/termios.3.html) and [xterm control sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html). No third-party terminal library or Herdr plugin is linked.
+Run `make build check test`. The Linux PTY tests use disposable maps. The Bay contract tests cover list/plan/open without creating a VM. `make check-vive` recomputes the shipped policy with the pinned Vive toolchain. For the optional same-host drill, build the picker and run:
+
+```sh
+python3 tests/terminal-handoff.py ./bin/session-map "$(command -v omp)" "$(command -v herdr)" "$(command -v rex)"
+```
+
+The drill creates private Unix sockets, disposable homes and two competing synthetic conversations. It opens the older conversation in a real Herdr pane, checks that a second open is refused, moves a dirty checkout, imports the selected transcript and attachment into a new OMP store, then opens the same conversation in Rex. No model turn, personal session, or remote GUI is required. This is not a second-laptop or VM-capacity benchmark.
+
+See the [presenter](reference-presenters.md), [container](reference-containers.md), and [OMP transfer](thread.md) guides for their individual checks. Terminal implementation references: [termios(3)](https://man7.org/linux/man-pages/man3/termios.3.html) and [xterm control sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html).
