@@ -1,0 +1,20 @@
+[package]
+name = "presenter"
+version = "1"
+sources = ["lib.vive"]
+
+[exports]
+request = "vive_sm_presenter_request"
+present = "vive_sm_presenter_present"
+start_time = "vive_sm_presenter_start_time"
+observation = "vive_sm_presenter_observation"
+saved = "vive_sm_presenter_saved"
+same_binding = "vive_sm_presenter_same_binding"
+peer = "vive_sm_presenter_peer"
+pane_reply = "vive_sm_presenter_pane_reply"
+rex_reply = "vive_sm_presenter_rex_reply"
+
+[native]
+trust = ["presenter@1/host.vive"]
+[native.headers]
+"presenter@1/host.vive" = "host.h"

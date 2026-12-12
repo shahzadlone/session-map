@@ -1,0 +1,181 @@
+import host.vive
+places: word
+arithmetic wrapping
+
+private fn pane_id text:bytes -> yes
+  if text.len < 5 return 0
+  if text[0] != 119 return 0                     # w
+  i = 1
+  if text[i] < 49 return 0
+  if text[i] > 57 return 0
+  while i < text.len
+    if text[i] < 48 break
+    if text[i] > 57 break
+    i++
+  if text.len - i < 3 return 0
+  if text.u16be[i] != 0x3a70 return 0            # :p
+  i += 2
+  if text[i] == 48 return 0
+  while i < text.len
+    if text[i] < 48 return 0
+    if text[i] > 57 return 0
+    i++
+  return 1
+
+private fn uuid_at text:bytes at -> yes
+  if at > text.len return 0
+  if text.len - at != 36 return 0
+  for i in ..36
+    c = text[at + i]
+    if i == 8 || i == 13 || i == 18 || i == 23
+      if c != 45 return 0
+    else
+      if (c - 48) >= 10 && (c - 97) >= 6 return 0
+  return 1
+
+# Linux proc(5): comm (field 2) can contain whitespace and even ')'.
+# Read field 22 after the *last* closing paren, not by splitting the line.
+private fn space c -> yes
+  return c == 32 || (c - 9) < 5
+
+fn start_time boot stat:bytes -> value
+  guard uuid_at(boot, 0)?
+  i = stat.len
+  while i != 0
+    if stat[i - 1] == 41 break
+    i -= 1
+  guard i != 0
+  for field in ..20
+    while i < stat.len
+      if !space(stat[i])? break
+      i++
+    guard i < stat.len
+    start = i
+    while i < stat.len
+      if space(stat[i])? break
+      i++
+    if field == 19
+      n = 0
+      for pos in start..i
+        digit = stat[pos] - 48
+        guard digit < 10
+        guard n < 1844674407370955161 || (n == 1844674407370955161 && digit <= 5)
+        n = n * 10 + digit
+      return n
+  fail
+
+private fn target provider socket session block:bytes -> yes
+  if socket.len == 0 return 0
+  if socket[0] != 47 return 0
+  for i in ..socket.len
+    if socket[i] == 0 return 0
+  if provider == "herdr"
+    if session.len != 0 return 0
+    return pane_id(block)?
+  if provider != "rex" return 0
+  if session.len != 44 return 0
+  if session[0,8] != "session:" return 0
+  if block.len != 42 return 0
+  if block[0,6] != "block:" return 0
+  if !uuid_at(session, 8)? return 0
+  return uuid_at(block, 6)?
+
+# A restored pin cannot use the first-observation wildcard. Route and bay
+# are independent of the private launch binding, which can change later.
+fn saved provider socket session block instance terminal kind bay current_kind current_bay:bytes -> yes
+  if !target(provider, socket, session, block)? return 0
+  if instance.len == 0 return 0
+  if kind != current_kind || bay != current_bay return 0
+  if provider == "herdr"
+    if terminal.len == 0 return 0
+    return 1
+  return 2
+
+fn same_binding recorded current:bytes -> yes
+  return recorded == current
+
+# Recheck on the connection that will receive the effect. The caller has
+# obtained the actual instance from verified credentials, exe and /proc.
+fn peer recorded actual:bytes -> yes
+  if actual.len == 0 return 0
+  if recorded.len == 0 return 1
+  return recorded == actual
+
+# 0: not an exact successful pane reply; 1: stale terminal; 2: verified.
+fn pane_reply id tag wanted pane recorded terminal:bytes has_error clean_terminal -> state
+  if has_error return 0
+  if id != "sm" || tag != "pane_info" || !clean_terminal || wanted != pane return 0
+  if recorded.len != 0 && recorded != terminal return 1
+  return 2
+
+# The selected CLI context and the described block must both match. Only
+# a placed block on the same live instance may receive a focus permit.
+fn rex_reply session block recorded selected_session selected_block actual described placement:bytes focus -> permit
+  if !uuid_at(actual, 0)? return 0
+  if !peer(recorded, actual)? return 0
+  if session != selected_session || block != selected_block return 0
+  if block != described || placement != "placed" return 0
+  if focus return 2
+  return 1
+
+# 0 refuses an unconfirmed focus. 1 is verified but activity is unknown.
+fn observation activity:bytes require_focus is_focused -> state
+  if require_focus && !is_focused return 0
+  if activity == "idle" || activity == "working" || activity == "blocked" || activity == "done" return 2
+  return 1
+
+# Parse before acquiring the edit lock or looking up any machine authority.
+# 0 usage, 1 invalid target, 2 pin Herdr, 3 pin Rex, 4 inspect, 5 focus, 6 unpin.
+fn request argc valid_entry, command provider socket fourth fifth:bytes -> mode
+  if !valid_entry return 0
+  if command == "pin"
+    if argc == 5 && provider == "herdr"
+      if target(provider, socket, "", fourth)? return 2
+      return 1
+    if argc == 6 && provider == "rex"
+      if target(provider, socket, fourth, fifth)? return 3
+      return 1
+    return 0
+  if argc != 2 return 0
+  if command == "inspect" return 4
+  if command == "focus" return 5
+  if command == "unpin" return 6
+  return 0
+
+# Host effects: 0 refuse, 1 remove, 2 load/verify stored identity, 3 hash
+# machine binding, 4 compare fingerprint, 5 Herdr request, 6 Rex channel,
+# 7 persist pin, 8 publish observation. The map edit lock spans this call.
+# A fresh pin may learn an instance; inspect/focus may never replace it.
+fn present h mode, kind:bytes -> complete
+  guard mode >= 2, mode <= 6
+  if kind.len == 0 || kind == "group" return effect(h, 0, 1)?
+  if mode == 6 return effect(h, 1, 0)?
+  pinning = mode <= 3
+  if pinning
+    backend = mode - 1
+  else
+    backend = effect(h, 2, 0)?
+    if backend == 0 return effect(h, 0, 2)?
+  if kind == "local" || kind == "container"
+    effect(h, 3, 0)?
+  if !pinning
+    if effect(h, 4, 0)? == 0
+      reason = 3
+      goto failed
+  reason = 4
+  if backend == 1
+    if effect(h, 5, 0)? == 0 goto failed
+    # The first exact reply has supplied the terminal and instance. The
+    # second transport call rechecks the peer before writing pane.focus.
+    if mode == 5
+      if effect(h, 5, 1)? == 0 goto failed
+  else
+    guard backend == 2
+    if effect(h, 6, mode == 5)? == 0 goto failed
+  if pinning
+    effect(h, 7, 0)?
+  return effect(h, 8, backend)?
+  failed:
+  if mode == 4
+    effect(h, 8, 0)?
+  return effect(h, 0, reason)?

@@ -1,0 +1,4 @@
+places: word
+# Host errors unwind the workflow. Backend unavailability is an observation
+# instead: inspect must publish verified:false before returning that error.
+pub extern c noescape effect handle operation argument -> value = sm_presenter_effect

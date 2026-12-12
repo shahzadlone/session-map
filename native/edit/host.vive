@@ -1,0 +1,3 @@
+places: word
+# A host error refuses the effect and unwinds the entire native workflow.
+pub extern c noescape effect handle operation argument -> fact = sm_edit_effect

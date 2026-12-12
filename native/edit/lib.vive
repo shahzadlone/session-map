@@ -1,0 +1,106 @@
+import host.vive
+places: word
+
+# Each row is one sorted directory observation. Directory, dot prefix,
+# sibling collision and safe display text are bits 0..3 respectively.
+# Replace observations with selection bits; diagnose the first unsafe
+# candidate before the caller can add entries or write a preview.
+fn folders edit rows:mutbytes -> unsafe_row
+  for i in ..rows.len
+    flags = rows[i]
+    if (flags & 7) != 1
+      rows[i] = 0
+    else
+      if (flags & 8) == 0 return i + 1
+      rows[i] = 1
+  return 0
+
+# Verb numbers use the app dispatch ABI. Effects use nativeedit.Operation;
+# a checked effect either supplies its fact or unwinds with the host error.
+# Op 0 diagnoses native refusals. The result marks portable edits, not
+# machine-only edits; the enclosing app alone validates/revokes/saves.
+private fn add_or_import h verb count parent apply -> changed
+  if parent != 0
+    group = effect(h,4,0)?
+    if group == 0 return effect(h,0,1)?
+  if verb == 16
+    if count < 2 goto usage
+    transition = effect(h,5,1)?
+    if transition == 0 goto usage
+    effect(h,6,0)?
+    return 1
+  if count != 1 goto usage
+  n = effect(h,7,0)?
+  if apply == 0
+    effect(h,8,0)?
+    return 0
+  for i in ..n
+    effect(h,9,i)?
+  return n != 0
+  usage:
+  return effect(h,0,0)?
+
+private fn machine h verb local count, separator program:bytes -> changed
+  if verb == 14 && local == 0 return effect(h,0,3)?
+  # Load approvals before checking the per-command shape. A broken private
+  # store must not be overwritten by a syntactically valid replacement.
+  bound = effect(h,16,0)?
+  if verb == 15
+    if count != 1 goto usage
+    if bound == 0 return effect(h,0,4)?
+    effect(h,17,0)?
+  else
+    if count < 4 || separator != "--" || program.len == 0 goto usage
+    if program[0] != 47 goto usage
+    directory = effect(h,18,0)?
+    if directory == 0 return effect(h,0,5)?
+    executable = effect(h,19,0)?
+    if executable == 0 return effect(h,0,6)?
+    valid_text = effect(h,20,0)?
+    if valid_text == 0 return effect(h,0,7)?
+    effect(h,21,0)?
+  return 0
+  usage:
+  return effect(h,0,0)?
+
+fn mutate h verb count parent apply, separator program:bytes -> changed
+  if verb == 12
+    effect(h,1,0)?
+    return 0
+  if verb in [16,17] return add_or_import(h,verb,count,parent,apply)?
+  if count == 0 goto usage
+  local = effect(h,2,0)?
+  if verb == 13
+    effect(h,3,0)?
+    return 0
+  if verb in [14,15] return machine(h,verb,local,count,separator,program)?
+  # Rename and reparent never invalidate machine authority: identity is the
+  # immutable entry ID, not its path through the display tree.
+  if verb == 18
+    if count != 2 goto usage
+    effect(h,10,0)?
+    return 1
+  if verb == 19
+    if count > 2 goto usage
+    effect(h,11,0)?
+    return 1
+  # Ask the shared target policy whether this route is unchanged or needs
+  # revocation. Stage it here; invalid new routes must not erase approvals.
+  if verb == 20
+    if count < 2 goto usage
+    transition = effect(h,5,0)?
+    if transition == 0 goto usage
+    if transition == 2
+      effect(h,12,0)?
+    effect(h,13,0)?
+    return 1
+  # Removal is leaf-only, including for a group with descendants.
+  if verb == 21
+    if count != 1 goto usage
+    children = effect(h,14,0)?
+    if children != 0 return effect(h,0,2)?
+    effect(h,12,0)?
+    effect(h,15,0)?
+    return 1
+  usage:
+  return effect(h,0,0)?

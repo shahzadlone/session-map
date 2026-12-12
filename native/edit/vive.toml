@@ -1,0 +1,13 @@
+[package]
+name = "edit"
+version = "1"
+sources = ["lib.vive"]
+
+[exports]
+mutate = "vive_sm_mutate"
+folders = "vive_sm_folders"
+
+[native]
+trust = ["edit@1/host.vive"]
+[native.headers]
+"edit@1/host.vive" = "host.h"
