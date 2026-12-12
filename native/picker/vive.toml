@@ -1,0 +1,12 @@
+[package]
+name = "picker"
+version = "1"
+sources = ["lib.vive", "render.vive"]
+
+[exports]
+decode = "vive_sm_picker_decode"
+topology = "vive_sm_picker_topology"
+filter = "vive_sm_picker_filter"
+step = "vive_sm_picker_step"
+render = "vive_sm_picker_render"
+list_status = "vive_sm_picker_status"

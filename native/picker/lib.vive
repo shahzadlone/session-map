@@ -1,0 +1,412 @@
+places: word
+arithmetic wrapping
+
+# A split key lives in one word. Low byte is the parser state, high bits carry
+# a partial scalar or CSI length. 256 is a poll timeout, not an input byte.
+# Events below 0x110000 are Unicode; zero means no complete key.
+fn decode state c -> next event
+  guard c <= 256
+  mode = state & 255
+  next, event = 0, 0
+  if c == 256
+    if mode == 1
+      event = 0x110001
+      return
+    next = state
+    return
+  # Bracketed paste: discard the entire stream through the exact ESC[201~.
+  if mode >= 16
+    if mode < 22
+      want = 27
+      if mode == 17
+        want = 91
+      if mode == 18
+        want = 50
+      if mode == 19
+        want = 48
+      if mode == 20
+        want = 49
+      if mode == 21
+        want = 126
+      if c == want
+        if mode != 21
+          next = mode + 1
+        return
+      next = 16
+      if c == 27
+        next = 17
+      return
+  # OSC, DCS, PM and APC finish only at BEL or ESC backslash.
+  if mode in [9, 10]
+    if c == 7 return
+    if mode == 10
+      if c == 92 return
+    next = 9
+    if c == 27
+      next = 10
+    return
+  if mode == 8
+    if c < 64
+      next = 8
+    if c > 126
+      next = 8
+    return
+  if mode == 1
+    if c == 91
+      next = 2
+    if c == 79
+      next = 3
+    if c in [93, 80, 94, 95]
+      next = 9
+    return
+  if mode >= 2
+    if mode <= 7
+      if c == 27
+        next = 1
+        return
+      if c >= 64
+        if c <= 126
+          if mode in [2, 3]
+            if c >= 65
+              if c <= 68
+                event = 0x110004 + (c - 65)
+          if mode == 6
+            if c == 126
+              next = 16
+          return
+      length = state >> 8
+      if length >= 30
+        next = 8
+        return
+      next = 7
+      if mode == 2
+        if c == 50
+          next = 4
+      if mode == 4
+        if c == 48
+          next = 5
+      if mode == 5
+        if c == 48
+          next = 6
+      next |= (length + 1) << 8
+      return
+  if c < 128
+    if c == 3
+      event = 0x110000
+    if c == 27
+      next = 1
+    if c in [10, 13]
+      event = 0x110002
+    if c in [8, 127]
+      event = 0x110003
+    if c >= 32
+      if c < 127
+        event = c
+    return
+  # First continuation bounds exclude overlongs, surrogates and > U+10FFFF.
+  if mode >= 32
+    guard c >= 128 else ignored
+    guard c <= 191 else ignored
+    if mode == 35
+      guard c >= 160 else ignored
+      mode = 33
+    if mode == 36
+      guard c <= 159 else ignored
+      mode = 33
+    if mode == 37
+      guard c >= 144 else ignored
+      mode = 34
+    if mode == 38
+      guard c <= 143 else ignored
+      mode = 34
+    scalar = ((state >> 8) << 6) | (c & 63)
+    if mode == 32
+      event = scalar
+      return
+    next = (scalar << 8) | (mode - 1)
+    return
+  guard c >= 194 else ignored
+  guard c <= 244 else ignored
+  if c < 224
+    next = ((c & 31) << 8) | 32
+    return
+  if c < 240
+    mode = 33
+    if c == 224
+      mode = 35
+    if c == 237
+      mode = 36
+    next = ((c & 15) << 8) | mode
+    return
+  mode = 34
+  if c == 240
+    mode = 37
+  if c == 244
+    mode = 38
+  next = ((c & 7) << 8) | mode
+  ignored:
+  return
+
+# Each node (36 bytes, little-endian) has parent, three text offsets, first
+# child, next sibling, depth, visible position, expanded and filter flags.
+# Slot zero is the synthetic root. Names are sorted by bytes then input order.
+private fn before names:bytes edit nodes:mutbytes a b -> less
+  aa, bb = a * 36, b * 36
+  pa, pb = nodes.u32le[aa], nodes.u32le[bb]
+  if pa != pb return pa < pb
+  i, j = nodes.u32le[aa + 4], nodes.u32le[bb + 4]
+  ie, je = nodes.u32le[aa + 8], nodes.u32le[bb + 8]
+  while i < ie
+    if j == je return 0
+    x, y = names[i], names[j]
+    if x != y return x < y
+    i++
+    j++
+  if j != je return 1
+  return a < b
+
+# Stable bottom-up merge sort followed by iterative preorder traversal. Neither
+# depth nor input ordering dictates the native call stack or sort complexity.
+fn topology names:bytes edit nodes order scratch:mutbytes n
+  guard (n + 1) * 36 <= nodes.len
+  guard n * 4 <= order.len, n * 4 <= scratch.len
+  for i in ..n
+    order.u32le[i * 4] = i + 1
+  width = 1
+  while width < n
+    base = 0
+    while base < n
+      mid = min(base + width, n)
+      end = min(mid + width, n)
+      left, right, dst = base, mid, base
+      while dst < end
+        if left == mid goto take_right
+        if right == end goto take_left
+        a, b = order.u32le[left * 4], order.u32le[right * 4]
+        comes = before(names, edit nodes, a, b)?
+        if comes != 0 goto take_left
+        take_right:
+        scratch.u32le[dst * 4] = order.u32le[right * 4]
+        right++
+        goto advance
+        take_left:
+        scratch.u32le[dst * 4] = order.u32le[left * 4]
+        left++
+        advance:
+        dst++
+      base = end
+    for i in ..n
+      order.u32le[i * 4] = scratch.u32le[i * 4]
+    width *= 2
+  i = n
+  while i != 0
+    i--
+    slot = order.u32le[i * 4] * 36
+    parent = nodes.u32le[slot] * 36
+    nodes.u32le[slot + 20] = nodes.u32le[parent + 16]
+    nodes.u32le[parent + 16] = slot / 36
+  curr = nodes.u32le[16]
+  for i in ..n
+    guard curr != 0
+    order.u32le[i * 4] = curr
+    slot = curr * 36
+    parent = nodes.u32le[slot]
+    depth = 0
+    if parent != 0
+      depth = nodes.u32le[parent * 36 + 24] + 1
+    nodes.u32le[slot + 24] = depth
+    child = nodes.u32le[slot + 16]
+    if child != 0
+      curr = child
+    else
+      while curr != 0
+        slot = curr * 36
+        sibling = nodes.u32le[slot + 20]
+        if sibling != 0
+          curr = sibling
+          break
+        curr = nodes.u32le[slot]
+  guard curr == 0
+
+private fn contains text q:bytes start end -> found
+  i = start
+  while i <= end
+    if end - i < q.len return 0
+    j = 0
+    while j < q.len
+      if text[i + j] != q[j] break
+      j++
+    if j == q.len return 1
+    i++
+  return 0
+
+# Input after each name is lower(name) + NUL + lower(bay). NUL cannot be
+# typed. Include matching subtrees, then propagate descendant hits to parents.
+fn filter text q order:bytes edit nodes visible:mutbytes expand_all -> count
+  n = order.len / 4
+  for i in ..n
+    slot = order.u32le[i * 4] * 36
+    if expand_all != 0
+      nodes[slot + 32] = 1
+    parent = nodes.u32le[slot] * 36
+    hit = 1
+    if q.len == 0
+      if parent != 0
+        hit = nodes[parent + 33] & nodes[parent + 32]
+    else
+      hit = nodes[parent + 33]
+      if hit == 0
+        start, end = nodes.u32le[slot + 8], nodes.u32le[slot + 12]
+        hit = contains(text, q, start, end)?
+    nodes[slot + 33] = hit
+  if q.len != 0
+    i = n
+    while i != 0
+      i--
+      slot = order.u32le[i * 4] * 36
+      if nodes[slot + 33] != 0
+        parent = nodes.u32le[slot] * 36
+        if parent != 0
+          nodes[parent + 33] = 1
+  total = 0
+  for i in ..n
+    node = order.u32le[i * 4]
+    slot = node * 36
+    if nodes[slot + 33] != 0
+      visible.u32le[total * 4] = node
+      nodes.u32le[slot + 28] = total
+      total++
+  return total
+
+# State: cursor u32, offset u32, mode u8, query length u16 at 10,
+# query UTF-8 at 12. Mode: browse/edit/preview/confirm/fresh/welcome.
+# step returns only host effects (I/O, messages or selection), while the
+# modal state, query, cursor, expansion and authorization gates live here.
+fn step visible typed:bytes edit nodes state:mutbytes count key facts -> effect
+  mode = state[8]
+  if key == 0x110000 return 1
+  if mode == 5
+    if key == 113 return 1
+    if key == 105 return 6
+    return 0
+  if mode == 2
+    if key in [0x110001, 112, 113, 0x110002]
+      state[8] = 0
+    return 0
+  if mode in [3, 4]
+    if mode == 3
+      if key == 0x110002 return 2
+    if mode == 4
+      if key == 121 return 2
+    if key in [0x110001, 113, 110]
+      state[8] = 0
+    return 0
+  size = state.u16le[10]
+  if mode == 1
+    if key == 0x110002
+      state[8] = 0
+      return 0
+    if key == 0x110001
+      state[8] = 0
+      goto clear
+    if key == 0x110003
+      while size != 0
+        size--
+        if (state[12 + size] & 192) != 128 break
+      goto reset_filter
+    if typed.len != 0
+      if size + typed.len <= 256
+        for i in ..typed.len
+          state[12 + size + i] = typed[i]
+        size += typed.len
+        goto reset_filter
+    return 0
+  if key == 113 return 1
+  if key == 0x110001
+    if size != 0 goto clear
+    return 0
+  if key == 47
+    state[8] = 1
+    return 0
+  if key == 114 return 3
+  if count == 0 return 0
+  cursor = state.u32le[0]
+  guard cursor < count
+  node = visible.u32le[cursor * 4]
+  slot = node * 36
+  kind = facts & 3
+  if key == 112 return 4
+  if key == 102
+    if kind != 0 return 5
+    return 0
+  if key == 110
+    if kind != 3 return 8
+    if !(facts & 8) return 8
+    if !(facts & 16) return 9
+    if facts & 32 return 10
+    if !(facts & 128) return 11
+    state[8] = 4
+    return 0
+  if key in [0x110004, 107]
+    if cursor != 0
+      state.u32le[0] = cursor - 1
+    return 0
+  if key in [0x110005, 106]
+    if cursor + 1 < count
+      state.u32le[0] = cursor + 1
+    return 0
+  if key in [0x110007, 104]
+    if nodes[slot + 32] != 0
+      if size == 0
+        nodes[slot + 32] = 0
+        return 7
+    parent = nodes.u32le[slot]
+    if parent != 0
+      state.u32le[0] = nodes.u32le[parent * 36 + 28]
+    return 0
+  if key in [0x110006, 108]
+    if kind != 0 return 0
+    if nodes[slot + 32] == 0
+      if size == 0
+        nodes[slot + 32] = 1
+        return 7
+    if cursor + 1 < count
+      child = visible.u32le[(cursor + 1) * 4]
+      if nodes.u32le[child * 36] == node
+        state.u32le[0] = cursor + 1
+    return 0
+  if key != 0x110002 return 0
+  if kind == 0
+    if size != 0 return 12
+    nodes[slot + 32] = nodes[slot + 32] ^ 1
+    return 7
+  if kind == 1
+    if !(facts & 4) return 13
+  if kind == 2
+    if !(facts & 4) return 14
+  if kind == 3
+    if facts & 16
+      if !(facts & 32) return 15
+    if facts & 64 return 16
+    return 2
+  state[8] = 3
+  return 0
+  clear:
+  size = 0
+  reset_filter:
+  state.u16le[10] = size
+  state.u32le[0] = 0
+  state.u32le[4] = 0
+  return 7
+
+fn viewport edit state:mutbytes page -> offset
+  guard page != 0
+  cursor, first = state.u32le[0], state.u32le[4]
+  if cursor < first
+    first = cursor
+  if cursor >= first + page
+    first = cursor - page + 1
+  state.u32le[4] = first
+
+  return first
+

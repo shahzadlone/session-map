@@ -1,0 +1,123 @@
+import host.vive
+places: word
+
+# 1 = plain entry, 2 = entry followed by --json, 3 = --json followed by entry.
+fn request argc, first second:bytes -> form
+  if argc == 1 return 1
+  if argc == 2
+    if first == "--json" return 3
+    if second == "--json" return 2
+  return 0
+
+# The transport has already decoded the JSON. 7 distinguishes an invalid
+# project envelope from a valid but unapproved observation (planner state 6).
+fn project version, expected id runtime decision reason:bytes -> state
+  if version != 1 || expected != id return 7
+  rt, auth = 0, 0
+  if runtime == "running"
+    rt = 1
+  if runtime == "stopped"
+    rt = 2
+  if runtime == "missing"
+    rt = 3
+  if decision == "attach_or_start_guest_entry"
+    auth = 1
+  if decision == "cold_open"
+    auth = 2
+  if decision == "blocked"
+    auth = 4
+    if reason == "disk missing; restore a verified backup"
+      auth = 3
+  return observe(rt, auth)?
+
+fn phase_row id:bytes phase_len clean_phase duplicate -> verdict
+  if project_id(id)? == 0 || phase_len > 32 || clean_phase == 0 return 1
+  if duplicate != 0 return 2
+  return 0
+
+# Obtain the registry at most once, and doctor only when a mapped ID is
+# registered. The host iterator skips non-Bay rows; all indexes are 1-based.
+fn inventory h -> done
+  i = effect(h, 10, 0)?
+  if i == 0 return 1
+  if effect(h, 11, 0)? == 0 return 1
+  while i != 0
+    if effect(h, 12, i)? != 0
+      if effect(h, 13, 0)? == 1
+        return effect(h, 14, 0)?
+      return 1
+    i = effect(h, 10, i)?
+  return 1
+
+# No plan token is retained. An open evaluates the same authority from fresh
+# evidence, then runs only the effect permitted by the returned action.
+private fn finish h opening kind state approved thread, boundary source reason:bytes -> done
+  action = decide(kind, state, approved)?
+  if action == 1
+    if opening != 0
+      if thread != 0
+        if effect(h, 4, 0)? == 0 return 0
+      if effect(h, 5, 0)? == 0 return 0
+      return effect(h, 6, 0)?
+    return report(h, boundary, source, reason, "local-launch")?
+  if action == 2
+    if opening != 0 return effect(h, 7, 0)?
+    return report(h, boundary, source, reason, "attach")?
+  if action == 3
+    if opening != 0 return effect(h, 7, 0)?
+    return report(h, boundary, source, reason, "resume")?
+  if opening != 0
+    if kind == 0 return effect(h, 8, 0)?
+    if kind == 1 return effect(h, 8, 1)?
+    if kind == 3 return effect(h, 8, 3)?
+  if action == 0
+    ok = report(h, boundary, source, reason, "refuse")?
+  else if action == 4
+    ok = report(h, boundary, source, reason, "fresh-enrollment-available")?
+  else if action == 5
+    ok = report(h, boundary, source, reason, "restore-required")?
+  else if action == 6
+    ok = report(h, boundary, source, reason, "inspect-required")?
+  else
+    return 0
+  if opening != 0 return 2
+  return ok
+
+private fn bay_plan h opening state, source reason:bytes -> done
+  return finish(h, opening, 2, state, 0, 0, "bay", source, reason)?
+
+fn route h opening, kind:bytes local container thread pinned -> done
+  if kind == "local"
+    if local == 0
+      return finish(h, opening, 1, 0, 0, 0, "local-unconfined", "machine binding", "No local launch approval for this map path and entry.")?
+    if thread == 0
+      return finish(h, opening, 1, 0, 1, 0, "local-unconfined", "machine binding", "The approved command runs as your host user, outside any sandbox.")?
+    if effect(h, 3, 0)? == 0
+      if opening != 0 return 0
+      return finish(h, opening, 1, 0, 0, 0, "local-unconfined", "machine binding", "The approved conversation no longer matches this checkout. Refusing to substitute another.")?
+    return finish(h, opening, 1, 0, 1, 1, "local-unconfined", "machine binding", "The pinned OMP conversation was found. Open checks for another writer before launching as your host user.")?
+  if kind == "container"
+    if container != 0
+      return finish(h, opening, 3, 0, 1, 0, "rootless-container", "machine binding", "Inspect the pinned container and storage before launch. Rootless containers share the host kernel.")?
+    return finish(h, opening, 3, 0, 0, 0, "rootless-container", "machine binding", "No rootless container is approved on this machine.")?
+  if kind != "bay"
+    return finish(h, opening, 0, 0, 0, 0, kind, "map", "Groups are navigation only.")?
+  registered = effect(h, 0, 0)?
+  if registered == 0
+    return bay_plan(h, opening, 0, "bay list", "Registry unavailable; ownership and disk state are unknown.")?
+  if registered == 1
+    if pinned == 0
+      return bay_plan(h, opening, 5, "bay list", "Not enrolled here and no pinned recipe. Locate a backup or the owning host.")?
+    if effect(h, 2, 0)? == 0
+      return bay_plan(h, opening, 4, "bay list", "No registered project. The pinned recipe creates a new checkout; it cannot restore work. Machine approval is required.")?
+    return bay_plan(h, opening, 4, "bay list", "No registered project. The pinned recipe creates a new checkout; it cannot restore work.")?
+  state = effect(h, 1, 0)?
+  if state == 7
+    return bay_plan(h, opening, 6, "bay plan", "Registered, but Bay could not verify this project's current runtime and owner.")?
+  if state == 1
+    return bay_plan(h, opening, state, "bay plan", "The guest is running. Bay attaches or starts its configured entry; this is not agent activity status.")?
+  if state == 2
+    return bay_plan(h, opening, state, "bay plan", "Open the existing disk with its configured entry. No new checkout.")?
+  if state == 3
+    return bay_plan(h, opening, state, "bay plan", "Registered disk is missing. Restore a verified backup; do not enroll over it.")?
+  return bay_plan(h, opening, state, "bay plan", "Bay has not approved opening this runtime; check ownership, profile and disk on the owning host.")?

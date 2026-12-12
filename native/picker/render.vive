@@ -1,0 +1,388 @@
+import lib.vive
+
+places: word
+arithmetic wrapping
+
+# Checked, bounded display writer. ink holds the required output length, cells
+# left on this line, terminal width, color permission, and active SGR style.
+# A short destination counts the complete frame; the host grows once and uses
+# the exact same renderer. Literal cursor/style bytes never enter text clipping.
+signature Painter(edit dst:mutbytes, edit ink:mutbytes)
+
+private fn raw(..Painter, src:bytes)
+  at = ink.u64le[0]
+  if at + src.len <= dst.len
+    for i in ..src.len
+      dst[at + i] = src[i]
+  ink.u64le[0] = at + src.len
+
+private fn paint_text(..Painter, src:bytes)
+  room = ink.u64le[8]
+  n = 0
+  while n < src.len
+    b = src[n]
+    size, cost = 1, 1
+    if b >= 128
+      size, cost = 2, 2
+      if b >= 224
+        size = 3
+      if b >= 240
+        size = 4
+    if room < cost
+      room = 0
+      break
+    room -= cost
+    n += size
+  part := src[0..n]
+  raw(.., part)?
+  ink.u64le[8] = room
+
+private fn decimal(..Painter, val value, literal)
+  digits:u8[20] := ..0
+  i = 20
+  emit_digit:
+  i--
+  digit = 48 + (value % 10)
+  digits[i] = u8(digit)
+  value /= 10
+  if value != 0 goto emit_digit
+  suffix := digits[i..20]
+  if literal == 0
+    paint_text(.., suffix)?
+  else
+    raw(.., suffix)?
+
+private fn normal(..Painter)
+  if ink[25] != 0
+    raw(.., "\x1b[0m")?
+    ink[25] = 0
+
+private fn line(..Painter, y, style)
+  normal(..)?
+  raw(.., "\x1b[")?
+  decimal(.., y, 1)?
+  raw(.., ";1H")?
+  width = ink.u64le[16]
+  ink.u64le[8] = max(width, 1) - 1
+  if ink[24] != 0
+    if style == 1
+      raw(.., "\x1b[1;36m")?
+    if style == 2
+      raw(.., "\x1b[1;33m")?
+    if style == 3
+      raw(.., "\x1b[7m")?
+    ink[25] = style
+
+fragment Put src:expr
+  paint_text(.., src)?
+fragment Line y:expr style:expr
+  line(.., y, style)?
+
+# Mode-specific observation fields are counted byte slices, never ANSI or
+# templates. The table contains each field's start and a final end offset.
+fragment Field data idx:expr result
+  first = data.u32le[idx * 4]
+  last = data.u32le[(idx + 1) * 4]
+  result := data[first..last]
+private fn put_field(..Painter, data:bytes, idx)
+  expand Field(data, idx, part)
+  expand Put(part)
+fragment PutField data idx:expr
+  put_field(.., data, idx)?
+
+# Per-node presentation observations: facts, ID offset, Bay ID offset, phase
+# offset, end. The same worker spells status for the picker and CLI list.
+private fn status_text(..Painter, obs labels:bytes, slot)
+  rec = slot * 20
+  flags = obs.u32le[rec]
+  kind = flags & 3
+  if kind == 0
+    expand Put("GROUP")
+    return
+  if kind == 1
+    expand Put("LOCAL UNCONFINED")
+    if !(flags & 4)
+      expand Put(" · unbound")
+    return
+  if kind == 2
+    expand Put("ROOTLESS CONTAINER · ")
+    if flags & 4
+      expand Put("bound")
+    else
+      expand Put("unbound")
+    return
+  expand Put("BAY ")
+  a, b = obs.u32le[rec + 8], obs.u32le[rec + 12]
+  bay := labels[a..b]
+  expand Put(bay)
+  expand Put(" · ")
+  if !(flags & 16)
+    expand Put("unavailable")
+    return
+  if !(flags & 32)
+    if flags & 8
+      expand Put("recipe-only (fresh)")
+    else
+      expand Put("not enrolled")
+    return
+  if flags & 64
+    expand Put("missing disk (registered)")
+    return
+  end = obs.u32le[rec + 16]
+  phase := labels[b..end]
+  expand Put(phase)
+
+fn list_status obs labels:bytes edit dst:mutbytes slot -> needed
+  ink:u8[32] := ..0
+  ink.u64le[8] = 0xffffffffffffffff
+  status_text(..)?
+  return ink.u64le[0]
+
+# Unicode White_Space matches the word boundaries of the original preview;
+# the width budget for wrapping is bytes, while final paint clips by cells.
+private fn whitespace text:bytes i -> n
+  b = text[i]
+  if b == 32 return 1
+  if b >= 9
+    if b <= 13 return 1
+  if b == 194
+    if i + 2 <= text.len
+      if text[i + 1] in [133, 160] return 2
+  if i + 3 <= text.len
+    a, c = text[i + 1], text[i + 2]
+    if b == 225
+      if a == 154
+        if c == 128 return 3
+    if b == 226
+      if a == 128
+        if c in [168, 169, 175] return 3
+        if c >= 128
+          if c <= 138 return 3
+      if a == 129
+        if c == 159 return 3
+    if b == 227
+      if a == 128
+        if c == 128 return 3
+  return 0
+
+private fn preview_text(..Painter, fields:bytes, height, width)
+  expand Line(1, 1)
+  expand Put("ROUTE PREVIEW   /   ")
+  expand PutField(fields, 0)
+  expand Line(2, 2)
+  expand PutField(fields, 1)
+  expand Put("  /  ")
+  expand PutField(fields, 2)
+  expand Field(fields, 3, reason)
+  y, pos, used = 3, 0, 0
+  expand Line(y, 0)
+  while pos < reason.len
+    skip = whitespace(reason, pos)?
+    if skip != 0
+      pos += skip
+    else
+      start = pos
+      pos++
+      while pos < reason.len
+        skip = whitespace(reason, pos)?
+        if skip != 0 break
+        pos++
+      size = pos - start
+      if used != 0
+        if used + 1 + size >= width
+          y++
+          if y >= height - 1 break
+          expand Line(y, 0)
+          used = 0
+        else
+          expand Put(" ")
+          used++
+      word := reason[start..pos]
+      expand Put(word)
+      used += size
+  expand Line(height - 1, 0)
+  expand Put("Source: ")
+  expand PutField(fields, 4)
+  expand Put(" · ")
+  expand PutField(fields, 5)
+  expand Line(height, 0)
+  expand Put("Esc back · Nothing launched")
+
+private fn review(..Painter, fields:bytes, mode, kind, height)
+  expand Line(1, 2)
+  if mode == 4
+    expand Put("FRESH ENROLLMENT - not a restore")
+    expand Line(2, 0)
+    expand Put("Bay: ")
+    expand PutField(fields, 0)
+    expand Line(3, 0)
+    expand Put("Repo: ")
+    expand PutField(fields, 1)
+    expand Line(4, 0)
+    expand Put("SHA256: ")
+    expand PutField(fields, 2)
+    expand Line(height, 0)
+    expand Put("y: create NEW project   Esc: cancel")
+    return
+  if kind == 2
+    expand Put("ROOTLESS CONTAINER   /   SHARED HOST KERNEL")
+    expand Line(2, 0)
+    expand Put("ID: ")
+    expand PutField(fields, 0)
+    expand Line(3, 0)
+    expand Put("Volume: ")
+    expand PutField(fields, 1)
+    expand Put(" at ")
+    expand PutField(fields, 2)
+    expand Line(height, 0)
+    expand Put("Enter: recheck and attach   Esc: cancel")
+    return
+  guard kind == 1
+  expand Put("UNCONFINED LOCAL LAUNCH")
+  expand Line(2, 0)
+  expand Put("cwd: ")
+  expand PutField(fields, 0)
+  expand Line(3, 0)
+  expand Put("argv: ")
+  expand PutField(fields, 1)
+  expand Line(height, 0)
+  expand Put("Enter: launch   Esc: cancel")
+
+private fn notice_text(..Painter, notice)
+  if notice == 4
+    expand Put("Preview unavailable; reopen the map")
+  if notice == 5
+    expand Put("Focus unavailable · inspect or pin the intended pane")
+  if notice == 8
+    expand Put("Fresh enrollment requires a Bay entry with a pinned recipe")
+  if notice == 9
+    expand Put("Bay registry unavailable; fresh enrollment blocked")
+  if notice == 10
+    expand Put("Already registered; repair or restore instead of enrolling")
+  if notice == 11
+    expand Put("Review local recipe and authorize it with bind-recipe")
+  if notice == 12
+    expand Put("Clear the filter (Esc) to collapse groups")
+  if notice == 13
+    expand Put("No local authorization: use session-map bind")
+  if notice == 14
+    expand Put("No container approval: use session-map container bind")
+  if notice == 15
+    expand Put("Not enrolled here. Restore prior work, or press n for a pinned fresh recipe.")
+  if notice == 16
+    expand Put("Registered disk missing. Restore a verified backup.")
+
+fn render nodes names visible obs labels fields:bytes edit state dst:mutbytes count height width color notice -> needed
+  ink:u8[32] := ..0
+  ink.u64le[16] = width
+  ink[24] = u8(color)
+  raw(.., "\x1b[H\x1b[2J")?
+  if height == 0 goto done
+  if height < 5 goto resize
+  if width < 24 goto resize
+  mode, cursor = state[8], state.u32le[0]
+  if mode == 5
+    expand Line(1, 1)
+    expand Put("Welcome to Session Map")
+    expand Line(2, 0)
+    expand Put("i: create an empty map")
+    expand Line(3, 0)
+    expand Put("q: quit")
+    if notice == 6
+      expand Line(height - 1, 2)
+      expand Put("\"Cannot create map: ")
+      expand Field(fields, 0, quoted_error)
+      guard quoted_error.len >= 2, quoted_error[0] == 34
+      suffix := quoted_error[1..quoted_error.len]
+      expand Put(suffix)
+    goto done
+  if mode == 2
+    preview_text(..)?
+    goto done
+  if mode in [3, 4]
+    guard cursor < count
+    slot = visible.u32le[cursor * 4]
+    kind = obs.u32le[slot * 20] & 3
+    review(..)?
+    goto done
+  guard mode <= 1
+  page = height - 3
+  offset = viewport(edit state, page)?
+  qlen = state.u16le[10]
+  expand Line(1, 1)
+  expand Put("Session Map")
+  if qlen != 0 goto query
+  if mode != 1 goto count_label
+  query:
+  expand Put("   /")
+  q := state[12,qlen]
+  expand Put(q)
+  count_label:
+  if width >= 52
+    expand Put("    /    ")
+    decimal(.., count, 0)?
+    expand Put(" visible")
+  if count == 0
+    expand Line(2, 0)
+    if nodes.len == 36
+      expand Put("Empty map")
+      expand Line(3, 0)
+      expand Put("session-map add group Work")
+    else
+      expand Put("No matches · Esc clears the filter")
+  end = min(count, offset + page)
+  i = offset
+  while i < end
+    slot = visible.u32le[i * 4]
+    node = slot * 36
+    flags = obs.u32le[slot * 20]
+    if i == cursor
+      expand Line(2 + i - offset, 3)
+      expand Put("> ")
+    else
+      expand Line(2 + i - offset, 0)
+      expand Put("  ")
+    depth = min(4, nodes.u32le[node + 24])
+    for j in ..depth
+      expand Put("  ")
+    if (flags & 3) == 0
+      if nodes[node + 32] | qlen
+        expand Put("[-]")
+      else
+        expand Put("[+]")
+    else
+      expand Put("[")
+      status_text(..)?
+      expand Put("]")
+    expand Put(" ")
+    start, stop = nodes.u32le[node + 4], nodes.u32le[node + 8]
+    name := names[start..stop]
+    expand Put(name)
+    i++
+  if notice != 0
+    expand Line(height - 1, 2)
+    notice_text(..)?
+  else
+    if count != 0
+      slot = visible.u32le[cursor * 4]
+      rec = slot * 20
+      a, b = obs.u32le[rec + 4], obs.u32le[rec + 8]
+      id := labels[a..b]
+      expand Line(height - 1, 0)
+      expand Put("ID ")
+      expand Put(id)
+  expand Line(height, 0)
+  if mode == 1
+    expand Put("Filter: type · Enter apply · Esc clear")
+  else
+    if width < 64
+      expand Put("Enter open  p plan  / find  q quit")
+    else
+      expand Put("Enter open  p plan  f focus  / find  n fresh  r refresh  q quit")
+  goto done
+  resize:
+  expand Line(1, 0)
+  expand Put("Resize terminal (min 24x5)")
+  done:
+  normal(..)?
+  return ink.u64le[0]

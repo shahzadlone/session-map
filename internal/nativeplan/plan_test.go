@@ -1,6 +1,44 @@
-package viveplan
+package nativeplan
 
 import "testing"
+
+// Public wire values of the compiled routing policy.
+const (
+	KindLocal = 1 + iota
+	KindBay
+	KindContainer
+)
+const (
+	StateUnknown = iota
+	StateRunning
+	StateStopped
+	StateMissingDisk
+	StateRecipeOnly
+	StateAbsent
+	StateUnverified
+)
+const (
+	Refuse = iota
+	LaunchLocal
+	AttachBay
+	ResumeBay
+	OfferFresh
+	RequireRestore
+	InspectContainer
+)
+const (
+	RuntimeUnknown = iota
+	RuntimeRunning
+	RuntimeStopped
+	RuntimeMissing
+)
+const (
+	DecisionUnknown = iota
+	DecisionAttach
+	DecisionCold
+	DecisionMissing
+	DecisionBlocked
+)
 
 func TestObserveBay(t *testing.T) {
 	verified := map[[2]int]int{
@@ -14,7 +52,14 @@ func TestObserveBay(t *testing.T) {
 			if !ok {
 				want = StateUnverified
 			}
-			if got := ObserveBay(runtime, decision); got != want {
+			got, admitted := ObserveBay(runtime, decision)
+			if runtime < 0 || runtime > RuntimeMissing || decision < 0 || decision > DecisionBlocked {
+				if admitted {
+					t.Errorf("admitted out-of-domain observations: %d, %d", runtime, decision)
+				}
+				continue
+			}
+			if !admitted || got != want {
 				t.Errorf("runtime %d, decision %d: got %d, want %d", runtime, decision, got, want)
 			}
 		}
@@ -28,7 +73,9 @@ func TestDecide(t *testing.T) {
 			{StateMissingDisk, RequireRestore}, {StateRecipeOnly, OfferFresh},
 			{StateAbsent, Refuse}, {StateUnverified, Refuse}, {-1, Refuse}, {256, Refuse},
 		} {
-			if got := Decide(KindBay, tc.state, approved); got != tc.want {
+			got, admitted := Decide(KindBay, tc.state, approved)
+			validState := tc.state >= StateUnknown && tc.state <= StateUnverified
+			if admitted != validState || admitted && got != tc.want {
 				t.Errorf("bay state %d, approved=%t: got %d, want %d", tc.state, approved, got, tc.want)
 			}
 			local, container := Refuse, Refuse
@@ -38,7 +85,9 @@ func TestDecide(t *testing.T) {
 			for _, route := range []struct{ kind, want int }{
 				{KindLocal, local}, {KindContainer, container}, {0, Refuse}, {-1, Refuse}, {257, Refuse},
 			} {
-				if got := Decide(route.kind, tc.state, approved); got != route.want {
+				got, admitted := Decide(route.kind, tc.state, approved)
+				valid := validState && route.kind >= 0 && route.kind <= KindContainer
+				if admitted != valid || admitted && got != route.want {
 					t.Errorf("kind %d, state %d, approved=%t: got %d, want %d", route.kind, tc.state, approved, got, route.want)
 				}
 			}

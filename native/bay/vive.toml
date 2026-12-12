@@ -1,0 +1,16 @@
+[package]
+name = "bay"
+version = "1"
+sources = ["lib.vive"]
+
+[exports]
+request = "vive_sm_bay_request"
+project = "vive_sm_bay_project"
+route = "vive_sm_bay_route"
+inventory = "vive_sm_bay_inventory"
+phase_row = "vive_sm_bay_phase_row"
+
+[native]
+trust = ["bay@1/host.vive"]
+[native.headers]
+"bay@1/host.vive" = "host.h"

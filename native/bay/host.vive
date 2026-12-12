@@ -1,0 +1,6 @@
+places: word
+pub extern c noescape project_id id:bytes -> valid = vive_sm_tree_bay_id value
+pub extern c noescape decide kind state approved -> action = sm_bay_decide value
+pub extern c noescape observe runtime decision -> state = sm_bay_observe value
+pub extern c noescape effect handle op arg -> status = sm_bay_effect value
+pub extern c noescape report handle, boundary source reason action:bytes -> status = sm_bay_report value
