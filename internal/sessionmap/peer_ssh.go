@@ -95,17 +95,16 @@ func peerDirectory(path string) error {
 	return nil
 }
 
-type peerBuffer struct{ bytes.Buffer }
+type peerBuffer struct{ data bytes.Buffer }
+
+func (b *peerBuffer) Bytes() []byte { return b.data.Bytes() }
 
 func (b *peerBuffer) Write(p []byte) (int, error) {
-	if len(p) > 128*1024-b.Len() {
+	if len(p) > 128*1024-b.data.Len() {
 		return 0, errors.New("oversized peer reply")
 	}
-	return b.Buffer.Write(p)
+	return b.data.Write(p)
 }
-
-// Avoid bytes.Buffer.ReadFrom bypassing the output cap in os/exec's io.Copy.
-func (b *peerBuffer) ReadFrom(r io.Reader) (int64, error) { return io.Copy(struct{ io.Writer }{b}, r) }
 
 type peerSSH struct {
 	pin *peerPin

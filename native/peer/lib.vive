@@ -1,6 +1,13 @@
 import host.vive
 places: word
 
+# Attachment relies on the cooperating Bay project flock and MSB's running-
+# only exec. Protocol/schema numbers alone do not pin either implementation.
+fn qualified kind, sha:bytes -> yes
+  if kind == 1 return sha == "0e6720be3bd201a019d800fe653968caf1e209220bd8736d2325290b2614e2f7"
+  if kind == 2 return sha == "bf62cd2341690ae109d95f43dc1e7fffc5c2848710e28c40556e51d9e97b430a"
+  return 0
+
 # The host parses bind/serve named options with the shared Vive argv parser.
 fn request verb:bytes argc -> mode
   if verb == "bind" && argc > 2 return 1

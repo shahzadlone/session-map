@@ -61,6 +61,17 @@ func Request(cmd string, n int) int {
 	}
 	return int(r)
 }
+
+const (
+	BayRelease = 1
+	MSBRelease = 2
+)
+
+func Qualified(kind int, sha string) bool {
+	var r C.uint64_t
+	return bool(C.vive_sm_peer_qualified(C.uint64_t(kind), text(sha), size(sha), &r)) && r == 1
+}
+
 func Endpoint(host, user string, port int, ipv6 bool) bool {
 	var r C.uint64_t
 	return bool(C.vive_sm_peer_endpoint(text(host), size(host), text(user), size(user), C.uint64_t(port), bit(ipv6), &r)) && r == 1

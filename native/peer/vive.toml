@@ -4,6 +4,7 @@ version = "1"
 sources = ["lib.vive"]
 
 [exports]
+qualified = "vive_sm_peer_qualified"
 request = "vive_sm_peer_request"
 endpoint = "vive_sm_peer_endpoint"
 state = "vive_sm_peer_state"

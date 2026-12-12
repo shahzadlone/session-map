@@ -120,6 +120,44 @@ template<> struct detail::linked<&vive_sm_peer_request> {
 #ifdef __cplusplus
 extern "C" {
 #endif
+bool vive_sm_peer_qualified(uint64_t x0, const uint8_t *p1, size_t n1, uint64_t *result);
+#ifdef __cplusplus
+}
+#endif
+#if defined(VIVE_CPP_SPANS) && defined(__cplusplus) && __cplusplus >= 202002L && !defined(VV_SPANS_vive_sm_peer_qualified)
+#define VV_SPANS_vive_sm_peer_qualified
+extern "C++" {
+#include "vive_spans.h"
+namespace vive::borrowed {
+VV_BORROWED_INLINE bool vive_sm_peer_qualified(uint64_t x0, detail::bytes<const uint8_t> p1, uint64_t *result) {
+  return ::vive_sm_peer_qualified(x0, p1.data(), p1.size(), result);
+}
+} }
+#endif
+#if defined(VIVE_CPP_SPANS) && defined(__cplusplus) && __cplusplus >= 202002L && !defined(VV_GET_vive_sm_peer_qualified)
+#define VV_GET_vive_sm_peer_qualified
+extern "C++" {
+#include "vive_results.h"
+namespace vive::borrowed {
+template<> struct detail::linked<&vive_sm_peer_qualified> {
+  using results = void(uint64_t *);
+};
+} }
+#endif
+
+#ifndef VV_HOST_TYPES
+#define VV_HOST_TYPES
+#ifndef __cplusplus
+#include <assert.h>
+#include <stdalign.h>
+#include <stdbool.h>
+#endif
+#include <stddef.h>
+#include <stdint.h>
+#endif
+#ifdef __cplusplus
+extern "C" {
+#endif
 bool vive_sm_peer_endpoint(const uint8_t *p0, size_t n0, const uint8_t *p1, size_t n1, uint64_t x2, uint64_t x3, uint64_t *result);
 #ifdef __cplusplus
 }
@@ -199,6 +237,9 @@ VV_CPP_FUNCTION(client, vive_sm_peer_client)
 #endif
 #ifndef endpoint
 VV_CPP_FUNCTION(endpoint, vive_sm_peer_endpoint)
+#endif
+#ifndef qualified
+VV_CPP_FUNCTION(qualified, vive_sm_peer_qualified)
 #endif
 #ifndef request
 VV_CPP_FUNCTION(request, vive_sm_peer_request)

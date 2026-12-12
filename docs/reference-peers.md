@@ -41,7 +41,16 @@ The client uses `/usr/bin/ssh`, explicit Ed25519 identity and an exact host-key 
 
 Attach first obtains a fresh observation, then requests the exact observed backend on a **new, separately authenticated** terminal connection. On that connection, the endpoint checks the approved registry marker, registered record and fresh `bay plan --json PROJECT`; it reacquires Bay's existing per-project flock and rechecks registration, generation, random VM name, phase, absence of a replacement journal, and that the project isn't a moved target or worker. A busy lock, changed backend or contradictory state means refuse. The project lock is held until detach: finish the terminal connection before attempting Bay maintenance for that project.
 
-This adapter supports the Bay v1 registry/plan and its pinned Linux x86-64 **microsandbox v0.8.4** local runtime. The server checks the SHA-256 of the **executable fd actually launched**. Its only terminal operation is MSB's **running-sandbox-only** `--local exec --tty EXACT_VM`, running Bay's unprivileged guest `exec -- /usr/bin/tmux -N -S /home/dev/.bay/tmux.sock -f /dev/null attach-session -t =bay`. `-N` forbids starting even a tmux server. Bay's own SSH host/user management environment is not passed to MSB or its guest. There is no general host-shell, guest-argv or VM-management RPC. A vanished VM or missing guest session fails; no recovery shell or harness is substituted. On supported Bay images, `Ctrl-b d` detaches. Closing or revoking a client pin does not stop the guest.
+Inspection understands Bay's v1 registry/plan. **Interactive attachment has a narrower compatibility gate**: the lock layout is a controller implementation contract, not a promise made by any binary that prints `bay 0.1.0`. In the terminal request the server hashes both executable fds and runs those same fds. The qualified Linux x86-64 releases are:
+
+| Component | SHA-256 |
+| --- | --- |
+| Bay, clean revision `eb9b79301b10ad8d24a1bdbaf73a261bae88435e`, reproducible `make build` using Go 1.27.5 | `0e6720be3bd201a019d800fe653968caf1e209220bd8736d2325290b2614e2f7` |
+| microsandbox CLI v0.8.4 | `bf62cd2341690ae109d95f43dc1e7fffc5c2848710e28c40556e51d9e97b430a` |
+
+Use canonical executable and firmware paths with root- or operator-controlled files and ancestors. An unreviewed controller upgrade may still report read-only status but cannot inherit the attachment qualification. No override enables an unqualified build.
+
+The only terminal operation is MSB's **running-sandbox-only** `--local exec --tty EXACT_VM`, running Bay's unprivileged guest `exec -- /usr/bin/tmux -N -S /home/dev/.bay/tmux.sock -f /dev/null attach-session -t =bay`. `-N` forbids starting even a tmux server. No host management socket, credential or SSH agent is forwarded into the VM. There is no general host-shell, guest-argv or VM-management RPC. A vanished VM or missing guest session fails; no recovery shell or harness is substituted. On supported Bay images, `Ctrl-b d` detaches. Unbinding a route does not stop the guest.
 
 The host's ordinary `bay open` and `bay exec` can boot a stopped VM. Even the guest helper's `attach` can start a manual shell for an absent terminal in `none` mode. Checking status and then running any of these is **not** an attach-only operation. If the installed adapter cannot establish the stricter contract above it refuses instead; there is no compatibility fallback.
 
@@ -54,4 +63,6 @@ SESSION_MAP_TEST_PEER_BAY=/opt/bay/bin/bay SESSION_MAP_TEST_PEER_MSB=/opt/bay/ms
   go test ./internal/sessionmap -run '^TestPeer' -count=1
 ```
 
-This drill proves authentication, refusal and evidence handling, not a successful live-guest attach, a two-laptop deployment, host capacity, or loader compatibility beyond the pinned runtime.
+The repeatable test exercises authentication, evidence, and an SSH PTY's refusal to attach to a genuinely missing runtime. `TestPeerQualifiedExecutables` checks the actual qualified binaries and rejects changed controller bytes.
+
+**Separate live trial:** one disposable, network-off 384 MiB / one-vCPU Bay shell was exercised through a real loopback SSH PTY. The client read a variable set only in the already-open shell, detached with `Ctrl-b d`, and Bay reported the same pane. After the operator removed that terminal, attach did not create a replacement. After `bay stop`, refresh reported `stopped-observed`, attach refused, and the runtime remained stopped. The trial ran under a two-GiB, one-CPU cgroup cap with swap disabled and bounded teardown. No personal sessions, model turns, remote accounts, or host mounts into the guest. This is not evidence of a two-laptop deployment, disaster recovery, distributed ownership or fleet capacity.

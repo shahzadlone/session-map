@@ -15,6 +15,17 @@ import (
 	"github.com/shahzadlone/session-map/internal/nativepeer"
 )
 
+// System ssh reopens key paths: use a genuinely private location even when
+// a broader integration harness puts its compiler TMPDIR on a shared mount.
+func peerTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "smap-peer-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
 func peerTestKey() string {
 	return base64.StdEncoding.EncodeToString([]byte("\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + strings.Repeat("x", 32)))
 }
@@ -22,10 +33,7 @@ func peerFixture(t *testing.T) (store, string, []string) {
 	t.Helper()
 	s := sandbox(t)
 	id := run(t, s, "add", "bay", "portable name", "work")
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	dir := peerTempDir(t)
 	pub, key := filepath.Join(dir, "host.pub"), filepath.Join(dir, "identity")
 	if err := os.WriteFile(pub, []byte("ssh-ed25519 "+peerTestKey()+" public only\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -86,8 +94,7 @@ func TestPeerPinNeverTravelsAndNeedsOperatorTarget(t *testing.T) {
 	}
 }
 func TestPeerRefusesSubstitutionWhileAcquiringBayLock(t *testing.T) {
-	dir := t.TempDir()
-	os.Chmod(dir, 0700)
+	dir := peerTempDir(t)
 	for _, d := range []string{"projects", "locks"} {
 		if err := os.Mkdir(filepath.Join(dir, d), 0700); err != nil {
 			t.Fatal(err)

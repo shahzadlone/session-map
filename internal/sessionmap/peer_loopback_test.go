@@ -33,6 +33,56 @@ func init() {
 	}
 }
 
+// ABI-looking version strings alone don't qualify a controller for the
+// private project lock protocol. Even a still-executable modified release
+// must not be used for the guarded operation.
+func TestPeerQualifiedExecutables(t *testing.T) {
+	bay, msb := os.Getenv("SESSION_MAP_TEST_PEER_BAY"), os.Getenv("SESSION_MAP_TEST_PEER_MSB")
+	if bay == "" || msb == "" {
+		t.Skip("set the peer drill executable paths to check the qualified releases")
+	}
+	for _, tc := range []struct {
+		path, flag, version string
+		release             int
+	}{{bay, "version", "0.1.0", nativepeer.BayRelease}, {msb, "--version", "0.8.4", nativepeer.MSBRelease}} {
+		f, err := peerExecutable(tc.path, tc.release)
+		if err != nil {
+			t.Fatalf("release not eligible (%s): %v", filepath.Base(tc.path), err)
+		}
+		cmd := exec.Command("/proc/self/fd/3", tc.flag)
+		cmd.ExtraFiles = []*os.File{f}
+		cmd.Dir = peerTempDir(t)
+		cmd.Env = []string{"HOME=" + cmd.Dir, "PATH=/usr/bin:/bin"}
+		output, err := cmd.Output()
+		f.Close()
+		if err != nil || !bytes.Contains(output, []byte(tc.version)) {
+			t.Fatalf("verified executable fd: %s, %v", output, err)
+		}
+	}
+	altered := filepath.Join(peerTempDir(t), "bay")
+	src, err := os.Open(bay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(altered, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0700)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.Copy(dst, src)
+	if err == nil {
+		_, err = dst.Write([]byte("\n"))
+	}
+	closeErr := dst.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("copying executable: %v, %v", err, closeErr)
+	}
+	if f, err := peerExecutable(altered, nativepeer.BayRelease); err == nil {
+		f.Close()
+		t.Fatal("a changed controller inherited the Bay lock qualification")
+	}
+}
+
 func TestPeerLoopbackSSH(t *testing.T) {
 	bay, msb := os.Getenv("SESSION_MAP_TEST_PEER_BAY"), os.Getenv("SESSION_MAP_TEST_PEER_MSB")
 	if bay == "" || msb == "" {
@@ -51,13 +101,7 @@ func TestPeerLoopbackSSH(t *testing.T) {
 	if strings.HasPrefix(bay, "/home/") || strings.HasPrefix(msb, "/home/") {
 		t.Fatal("put trusted drill binaries outside the masked personal home")
 	}
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if strings.HasPrefix(dir, "/home/") {
-		t.Fatal("use a temporary directory outside /home")
-	}
+	dir := peerTempDir(t)
 	run := func(env []string, p string, args ...string) string {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

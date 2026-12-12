@@ -36,7 +36,22 @@ type peerManifest struct {
 	Generation                                uint64
 }
 
-const peerMSBSHA = "bf62cd2341690ae109d95f43dc1e7fffc5c2848710e28c40556e51d9e97b430a" // Bay's local MSB v0.8.4 x86-64
+func peerExecutable(path string, release int) (*os.File, error) {
+	f, err := peerFile(path, false)
+	if err != nil {
+		return nil, err
+	}
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	if err == nil && !nativepeer.Qualified(release, hex.EncodeToString(h.Sum(nil))) {
+		err = errors.New("unsupported guarded attachment executable")
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
 
 func peerServe(args []string, out io.Writer) error {
 	x := &peerServer{out: out}
@@ -175,6 +190,24 @@ func (x *peerServer) plan() int {
 	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, x.bay, "plan", "--json", x.ProjectID)
+	if x.wantedVM != "" {
+		// Only this qualified controller uses the flock contract that fences
+		// the final operation. Run the fd whose bytes we checked.
+		f, err := peerExecutable(x.bay, nativepeer.BayRelease)
+		if err != nil {
+			return nativepeer.Unavailable
+		}
+		defer f.Close()
+		cmd.Path, cmd.ExtraFiles = "/proc/self/fd/3", []*os.File{f}
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if err == syscall.ESRCH {
+			return os.ErrProcessDone
+		}
+		return err
+	}
 	cmd.Dir = x.root
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "HOME=" + filepath.Join(x.root, "runtime", "home"), "BAY_HOME=" + x.root, "BAY_MSB=" + x.msb}
 	if x.fw != "" {
@@ -260,18 +293,11 @@ func (x *peerServer) enter() error {
 	if err := x.layout(); err != nil {
 		return err
 	}
-	f, err := peerFile(x.msb, false)
+	f, err := peerExecutable(x.msb, nativepeer.MSBRelease)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	h := sha256.New()
-	if _, err = io.Copy(h, f); err != nil {
-		return err
-	}
-	if hex.EncodeToString(h.Sum(nil)) != peerMSBSHA {
-		return errors.New("unsupported running-only runtime")
-	}
 	base := filepath.Join(x.root, "runtime")
 	cmd := exec.Command("/proc/self/fd/3", "--local", "exec", "--tty", x.wire.VM, "--", "/usr/local/bin/bay-guest", "exec", "--", "/usr/bin/tmux", "-N", "-S", "/home/dev/.bay/tmux.sock", "-f", "/dev/null", "attach-session", "-t", "=bay")
 	cmd.ExtraFiles = []*os.File{f}
