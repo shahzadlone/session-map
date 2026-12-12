@@ -1,0 +1,8 @@
+[package]
+name = "importmap"
+version = "1"
+sources = ["lib.vive"]
+
+[exports]
+classify = "vive_sm_import_classify"
+publication = "vive_sm_import_publication"

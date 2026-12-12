@@ -1,0 +1,36 @@
+places: word
+
+# A confirmation belongs to the receipt, not to the last capture or to the
+# existence of a ref. Never export a ref, destination, or arbitrary Bay text.
+# bundle_state: 0 absent, 1 SHA-256, 2 malformed. Receipt: absent, current,
+# or historical. A later capture may have returned to an older bundle.
+fn classify sequence, publication:bytes bundle_state destination ref receipt, last_status:bytes last_digest last_destination last_ref same_bundle same_destination same_ref -> result pushed
+  if publication == "never-captured"
+    guard sequence == 0, bundle_state == 0, receipt == 0, destination == 0, ref == 0
+    return 1, 0
+  guard sequence != 0, bundle_state == 1
+  if publication == "local-only"
+    capture = 2
+  else if publication == "strict-off"
+    capture = 3
+  else if publication == "not-attempted"
+    capture = 4
+  else if publication == "attempted-unconfirmed"
+    capture = 5
+  else if publication == "confirmed"
+    capture = 6
+  else
+    return 0, 0
+  if capture < 4
+    guard destination == 0, ref == 0
+  else
+    guard destination != 0, ref != 0
+  if receipt == 0
+    guard capture != 6
+    return capture, 0
+  guard last_status == "confirmed", last_digest != 0, last_destination != 0, last_ref != 0
+  if capture == 6
+    guard same_bundle != 0, same_destination != 0, same_ref != 0
+    return capture, 1
+  guard sequence > 1, same_ref == 0
+  return capture, 2

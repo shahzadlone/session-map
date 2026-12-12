@@ -1,0 +1,7 @@
+[package]
+name = "checkpoint"
+version = "1"
+sources = ["lib.vive"]
+
+[exports]
+classify = "vive_sm_checkpoint_classify"
