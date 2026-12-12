@@ -92,7 +92,10 @@ func startPane(t *testing.T, s store, bay string) *pane {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-	p.cmd = exec.CommandContext(ctx, exe, "--map", s.path)
+	p.cmd = exec.CommandContext(ctx, exe)
+	if s.path != "" {
+		p.cmd.Args = append(p.cmd.Args, "--map", s.path)
+	}
 	p.cmd.Dir = t.TempDir()
 	p.cmd.Env = []string{"PATH=/no-programs", "HOME=" + p.cmd.Dir, "SESSION_MAP_PANE_TEST=run", "SESSION_MAP_BAY=" + bay, "XDG_STATE_HOME=" + filepath.Dir(s.private), "TERM=xterm-256color"}
 	p.cmd.Stdin = sl

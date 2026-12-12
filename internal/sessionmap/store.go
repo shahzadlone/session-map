@@ -251,6 +251,12 @@ func (s store) locked(fn func() error) error {
 	return fn()
 }
 func save(path string, data any) error {
+	return publish(path, data, os.Rename)
+}
+
+// Install a fully synced temporary file. Ordinary edits replace the old map;
+// initialization uses a no-replace link so even a concurrent external writer wins.
+func publish(path string, data any, install func(string, string) error) error {
 	b, err := json.MarshalIndent(data, "", "  ")
 	if err != nil {
 		return err
@@ -273,7 +279,7 @@ func save(path string, data any) error {
 	if err != nil {
 		return err
 	}
-	if err = os.Rename(f.Name(), path); err != nil {
+	if err = install(f.Name(), path); err != nil {
 		return err
 	}
 	df, err := os.Open(d)

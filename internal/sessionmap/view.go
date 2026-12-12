@@ -29,6 +29,7 @@ type view struct {
 	focusTarget            func(string) error
 	previewPlan            func(string) (routePlan, error)
 	preview                *routePlan
+	initialize             func() error // Only for an absent default map.
 }
 
 func newView(t *tree, b map[string]binding) *view {
@@ -121,6 +122,20 @@ func (v *view) homeFilter() { v.visible = nil; v.cursor = 0; v.offset = 0 }
 func (v *view) key(k string) (id string, done bool) {
 	if k == "interrupt" {
 		return "", true
+	}
+	if v.initialize != nil {
+		switch k {
+		case "q":
+			return "", true
+		case "i":
+			if err := v.initialize(); err != nil {
+				v.notice = "Cannot create map: " + err.Error()
+			} else {
+				v.initialize = nil
+				v.notice = ""
+			}
+		}
+		return
 	}
 	if v.preview != nil {
 		if k == "escape" || k == "p" || k == "q" || k == "enter" {
@@ -319,6 +334,15 @@ func (v *view) frame(height, width int) string {
 		line(1, "Resize terminal (min 24x5)")
 		return b.String()
 	}
+	if v.initialize != nil {
+		paint(1, "Welcome to Session Map", title)
+		line(2, "i: create an empty map")
+		line(3, "q: quit")
+		if v.notice != "" {
+			paint(height-1, strconv.QuoteToASCII(v.notice), caution)
+		}
+		return b.String()
+	}
 	if p := v.preview; p != nil {
 		paint(1, "ROUTE PREVIEW   /   "+p.Name, title)
 		paint(2, p.Boundary+"  /  "+p.Action, caution)
@@ -389,7 +413,8 @@ func (v *view) frame(height, width int) string {
 	}
 	if len(rows) == 0 {
 		if len(v.tree.Entries) == 0 {
-			line(2, "Empty map · add a group or a project to begin")
+			line(2, "Empty map")
+			line(3, "session-map add group Work")
 		} else {
 			line(2, "No matches · Esc clears the filter")
 		}

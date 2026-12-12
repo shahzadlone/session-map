@@ -18,6 +18,8 @@ Put the Go install directory on your `PATH`, or run `make build` in this reposit
 
 ## Create a tree
 
+On first use, `session-map list` explains how to create or restore the missing default map; `list --json` returns `[]`. Neither writes files. The picker offers **i** to initialize or **q** to quit. Initialization never overwrites a map, including one installed while the welcome screen is open. An explicit `--map FILE` that is missing, unreadable, or invalid remains an error. An invalid existing default map is not treated as first use.
+
 The default map is `$XDG_CONFIG_HOME/session-map/map.json` (normally `~/.config/session-map/map.json`). There is no automatic lookup in a checkout. Put `--map FILE` **before** the command to use a different portable map, including when launching the TUI.
 
 ```sh

@@ -20,10 +20,12 @@ GOBIN="$HOME/.local/bin" go install github.com/shahzadlone/session-map/cmd/sessi
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Start in any directory. This creates a **Work → Show directory** entry that runs `/bin/pwd` there. No Bay installation, VM, or multiplexer needed.
+Start in any directory. If you do not yet have a default map, `session-map list` tells you how to start, and `session-map` opens a welcome screen. Press **i** to create an empty map or **q** to leave without writing anything. If you already have a saved map, restore it instead. Nothing scans your folders or starts a program.
+
+From the shell, this creates a **Work → Show directory** entry that runs `/bin/pwd` there. No Bay installation, VM, or multiplexer needed:
 
 ```sh
-session-map init
+session-map init                     # skip if you already pressed i in the picker
 work=$(session-map add group Work)
 here=$(session-map add --parent "$work" local 'Show directory')
 session-map bind "$here" "$PWD" -- /bin/pwd

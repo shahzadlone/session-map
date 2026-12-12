@@ -64,6 +64,9 @@ func Run(args []string) error {
 	if len(args) > 0 {
 		cmd, args = args[0], args[1:]
 	}
+	if cmd == "list" || cmd == "tui" {
+		return s.browse(cmd, args, os.Stdout, *mp == "")
+	}
 	return s.command(cmd, args, os.Stdout)
 }
 func (s store) command(cmd string, args []string, out io.Writer) error {
@@ -75,16 +78,11 @@ func (s store) command(cmd string, args []string, out io.Writer) error {
 		if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
 			return err
 		}
-		return s.locked(func() error {
-			_, err := os.Lstat(s.path)
-			if err == nil {
-				return errors.New("map already exists")
-			}
-			if !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			return save(s.path, tree{1, []entry{}})
-		})
+		err := publish(s.path, tree{1, []entry{}}, os.Link)
+		if errors.Is(err, os.ErrExist) {
+			return errors.New("map already exists")
+		}
+		return err
 	}
 	switch cmd {
 	case "plan":
@@ -97,7 +95,9 @@ func (s store) command(cmd string, args []string, out io.Writer) error {
 		return s.containerCommand(args, out)
 	case "fork-map":
 		return s.forkMap(args, out)
-	case "tui", "open", "list", "bindings", "enroll":
+	case "tui", "list":
+		return s.browse(cmd, args, out, false)
+	case "open", "bindings", "enroll":
 		t, err := s.load()
 		if err != nil {
 			return err
@@ -130,53 +130,6 @@ func (s store) command(cmd string, args []string, out io.Writer) error {
 				return errors.New("entry not found")
 			}
 			return s.launch(t.Entries[i], b)
-		case "tui":
-			if len(args) != 0 {
-				return bad()
-			}
-			v := newView(&t, b)
-			v.previewPlan = s.plan
-			v.focusTarget = func(id string) error { return s.presenterCommand([]string{"focus", id}, io.Discard) }
-			id, err := pick(v, os.Stdin, os.Stdout)
-			if err != nil || id == "" {
-				return err
-			}
-			if v.fresh {
-				return s.enroll(t.Entries[t.index(id)], b[id].Recipe, out)
-			}
-			return s.openSelection(t.Entries[t.index(id)], b)
-		case "list":
-			if len(args) > 1 || (len(args) == 1 && args[0] != "--json") {
-				return bad()
-			}
-			v := newView(&t, b)
-			v.refresh()
-			for _, e := range t.Entries {
-				v.expanded[e.ID] = true
-			}
-			rows := v.rows()
-			type listed struct {
-				entry
-				Status string `json:"status"`
-			}
-			var all []listed
-			if len(args) == 1 {
-				all = make([]listed, 0, len(rows))
-			}
-			for _, r := range rows {
-				status := v.status(r.e)
-				if len(args) == 1 {
-					all = append(all, listed{r.e, status})
-				} else {
-					if _, err = fmt.Fprintf(out, "%s  %s%s  %s\n", r.e.ID, strings.Repeat("  ", r.depth), r.e.Name, status); err != nil {
-						return err
-					}
-				}
-			}
-			if len(args) == 1 {
-				return json.NewEncoder(out).Encode(all)
-			}
-			return nil
 		}
 	}
 	switch cmd {
