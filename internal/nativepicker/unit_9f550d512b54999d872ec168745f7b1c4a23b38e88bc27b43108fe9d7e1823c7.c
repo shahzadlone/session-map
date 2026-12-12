@@ -776,22 +776,34 @@ static inline bool vv_p_1(const vv_bytes a0, const vv_mutbytes a1, uint64_t a2, 
   uint64_t s10;
   uint32_t s11;
   uint32_t s12;
-  uint32_t s13;
-  uint64_t s14;
-  uint32_t s15;
-  uint64_t s16;
+  uint64_t s13;
+  uint32_t s14;
+  uint64_t s15;
+  uint32_t s16;
   uint64_t s17;
-  uint64_t s18;
+  uint32_t s18;
   uint64_t s19;
-  uint64_t s20;
+  uint32_t s20;
   uint64_t s21;
-  uint64_t s22;
-  uint32_t s23;
+  uint32_t s22;
+  uint64_t s23;
   uint32_t s24;
-  uint64_t s25;
+  uint32_t s25;
   uint64_t s26;
   uint32_t s27;
-  uint32_t s28;
+  uint64_t s28;
+  uint64_t s29;
+  uint64_t s30;
+  uint64_t s31;
+  uint64_t s32;
+  uint64_t s33;
+  uint64_t s34;
+  uint32_t s35;
+  uint32_t s36;
+  uint64_t s37;
+  uint64_t s38;
+  uint32_t s39;
+  uint32_t s40;
   goto L0;
 L0: s5 = a2 * UINT64_C(36); goto L1;
 L1: s6 = a3 * UINT64_C(36); goto L2;
@@ -799,7 +811,7 @@ L2: goto L3;
 L3: goto L4;
 L4: {
   const uint64_t offset = s5;
-  if (a1.len < 4 || offset > a1.len - 4) goto L42;
+  if (a1.len < 4 || offset > a1.len - 4) goto L63;
 #ifdef VV_LITTLE_WORD
     uint32_t in_element;
     (memcpy)(&in_element, a1.data + offset, sizeof in_element);
@@ -811,7 +823,7 @@ L4: {
 }
 L5: {
   const uint64_t offset = s6;
-  if (a1.len < 4 || offset > a1.len - 4) goto L42;
+  if (a1.len < 4 || offset > a1.len - 4) goto L63;
 #ifdef VV_LITTLE_WORD
     uint32_t in_element;
     (memcpy)(&in_element, a1.data + offset, sizeof in_element);
@@ -826,10 +838,31 @@ L7: goto L8;
 L8: if (s9 == s10) goto L11; goto L9;
 L9: (*a4) = vv_select32((uint32_t)(s9) < (uint32_t)(s10), UINT64_C(1), UINT64_C(0)); goto L10;
 L10: return true;
-L11: s14 = s5 + UINT64_C(4); goto L12;
-L12: {
-  const uint64_t offset = s14;
-  if (a1.len < 4 || offset > a1.len - 4) goto L42;
+L11: s15 = s5 + UINT64_C(34); goto L12;
+L12: if (!(s15 < a1.len)) goto L63; s14 = a1.data[s15]; goto L13;
+L13: s17 = s5 + UINT64_C(35); goto L14;
+L14: if (!(s17 < a1.len)) goto L63; s16 = a1.data[s17]; goto L15;
+L15: s18 = (uint32_t)(s16) * (uint32_t)(UINT64_C(256)); goto L16;
+L16: s13 = ((uint64_t)s14) + ((uint64_t)s18); goto L17;
+L17: s21 = s6 + UINT64_C(34); goto L18;
+L18: if (!(s21 < a1.len)) goto L63; s20 = a1.data[s21]; goto L19;
+L19: s23 = s6 + UINT64_C(35); goto L20;
+L20: if (!(s23 < a1.len)) goto L63; s22 = a1.data[s23]; goto L21;
+L21: s24 = (uint32_t)(s22) * (uint32_t)(UINT64_C(256)); goto L22;
+L22: s19 = ((uint64_t)s20) + ((uint64_t)s24); goto L23;
+L23: if (s13 == s19) goto L32; goto L24;
+L24: if (s19 == UINT64_C(0)) goto L25; goto L27;
+L25: (*a4) = UINT64_C(1); goto L26;
+L26: return true;
+L27: if (s13 == UINT64_C(0)) goto L28; goto L30;
+L28: (*a4) = UINT64_C(0); goto L29;
+L29: return true;
+L30: (*a4) = vv_select32((uint32_t)(s13) < (uint32_t)(s19), UINT64_C(1), UINT64_C(0)); goto L31;
+L31: return true;
+L32: s26 = s5 + UINT64_C(4); goto L33;
+L33: {
+  const uint64_t offset = s26;
+  if (a1.len < 4 || offset > a1.len - 4) goto L63;
 #ifdef VV_LITTLE_WORD
     uint32_t in_element;
     (memcpy)(&in_element, a1.data + offset, sizeof in_element);
@@ -837,12 +870,12 @@ L12: {
 #else
     uint64_t value = (uint64_t)(a1.data + offset)[0] | ((uint64_t)(a1.data + offset)[1] << 8) | ((uint64_t)(a1.data + offset)[2] << 16) | ((uint64_t)(a1.data + offset)[3] << 24);
 #endif
-  s13 = value; goto L13;
+  s25 = value; goto L34;
 }
-L13: s16 = s6 + UINT64_C(4); goto L14;
-L14: {
-  const uint64_t offset = s16;
-  if (a1.len < 4 || offset > a1.len - 4) goto L42;
+L34: s28 = s6 + UINT64_C(4); goto L35;
+L35: {
+  const uint64_t offset = s28;
+  if (a1.len < 4 || offset > a1.len - 4) goto L63;
 #ifdef VV_LITTLE_WORD
     uint32_t in_element;
     (memcpy)(&in_element, a1.data + offset, sizeof in_element);
@@ -850,14 +883,14 @@ L14: {
 #else
     uint64_t value = (uint64_t)(a1.data + offset)[0] | ((uint64_t)(a1.data + offset)[1] << 8) | ((uint64_t)(a1.data + offset)[2] << 16) | ((uint64_t)(a1.data + offset)[3] << 24);
 #endif
-  s15 = value; goto L15;
+  s27 = value; goto L36;
 }
-L15: s17 = ((uint64_t)s13); goto L16;
-L16: s18 = ((uint64_t)s15); goto L17;
-L17: s20 = s5 + UINT64_C(8); goto L18;
-L18: {
-  const uint64_t offset = s20;
-  if (a1.len < 4 || offset > a1.len - 4) goto L42;
+L36: s29 = ((uint64_t)s25); goto L37;
+L37: s30 = ((uint64_t)s27); goto L38;
+L38: s32 = s5 + UINT64_C(8); goto L39;
+L39: {
+  const uint64_t offset = s32;
+  if (a1.len < 4 || offset > a1.len - 4) goto L63;
 #ifdef VV_LITTLE_WORD
     uint32_t in_element;
     (memcpy)(&in_element, a1.data + offset, sizeof in_element);
@@ -865,12 +898,12 @@ L18: {
 #else
     uint64_t value = (uint64_t)(a1.data + offset)[0] | ((uint64_t)(a1.data + offset)[1] << 8) | ((uint64_t)(a1.data + offset)[2] << 16) | ((uint64_t)(a1.data + offset)[3] << 24);
 #endif
-  s19 = value; goto L19;
+  s31 = value; goto L40;
 }
-L19: s22 = s6 + UINT64_C(8); goto L20;
-L20: {
-  const uint64_t offset = s22;
-  if (a1.len < 4 || offset > a1.len - 4) goto L42;
+L40: s34 = s6 + UINT64_C(8); goto L41;
+L41: {
+  const uint64_t offset = s34;
+  if (a1.len < 4 || offset > a1.len - 4) goto L63;
 #ifdef VV_LITTLE_WORD
     uint32_t in_element;
     (memcpy)(&in_element, a1.data + offset, sizeof in_element);
@@ -878,76 +911,76 @@ L20: {
 #else
     uint64_t value = (uint64_t)(a1.data + offset)[0] | ((uint64_t)(a1.data + offset)[1] << 8) | ((uint64_t)(a1.data + offset)[2] << 16) | ((uint64_t)(a1.data + offset)[3] << 24);
 #endif
-  s21 = value; goto L21;
+  s33 = value; goto L42;
 }
-L21: goto L22;
+L42: goto L43;
 
 #if defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
-L22: goto L23_entry;
+L43: goto L44_entry;
 #else
-L22: goto L23;
+L43: goto L44;
 #endif
 
 #if defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
-L23_entry: if (s17 < s19 && s19 - s17 >= UINT64_C(16)) {
+L44_entry: if (s29 < s31 && s31 - s29 >= UINT64_C(16)) {
 {
-  uint64_t lane_count = s17 < s19 ? s19 - s17 : 0;
+  uint64_t lane_count = s29 < s31 ? s31 - s29 : 0;
   {
     const uint64_t capacity = (uint64_t)a0.len;
-    const uint64_t available = s17 < capacity ? capacity - s17 : 0;
+    const uint64_t available = s29 < capacity ? capacity - s29 : 0;
     if (lane_count > available) lane_count = available;
   }
   {
     const uint64_t capacity = (uint64_t)a0.len;
-    const uint64_t available = s18 < capacity ? capacity - s18 : 0;
+    const uint64_t available = s30 < capacity ? capacity - s30 : 0;
     if (lane_count > available) lane_count = available;
   }
   if (lane_count >= 16) {
     while (lane_count >= 16) {
       uint8_t lane_ok = 1;
-      uint64_t last25 = 0;
-      uint64_t last26 = 0;
+      uint64_t last37 = 0;
+      uint64_t last38 = 0;
       for (uint64_t lane = 0; lane < 16; ++lane) {
-        const uint8_t lv0 = (uint64_t)a0.data[(s17 + lane)];
-        const uint8_t lv1 = (uint64_t)a0.data[(s18 + lane)];
-        lane_ok &= (uint8_t)!(((uint64_t)(s18) + (uint64_t)(lane)) == s21);
+        const uint8_t lv0 = (uint64_t)a0.data[(s29 + lane)];
+        const uint8_t lv1 = (uint64_t)a0.data[(s30 + lane)];
+        lane_ok &= (uint8_t)!(((uint64_t)(s30) + (uint64_t)(lane)) == s33);
         lane_ok &= (uint8_t)((uint8_t)(lv0) == (uint8_t)(lv1));
-        last25 = lv0;
-        last26 = lv1;
+        last37 = lv0;
+        last38 = lv1;
       }
       if (!lane_ok) break;
-      s25 = last25;
-      s26 = last26;
-      s17 += 16;
-      s18 += 16;
+      s37 = last37;
+      s38 = last38;
+      s29 += 16;
+      s30 += 16;
       lane_count -= 16;
     }
   }
 }
 }
-L23: if (s17 < s19) goto L24; goto L37;
+L44: if (s29 < s31) goto L45; goto L58;
 #else
-L23: if (s17 < s19) goto L24; goto L37;
+L44: if (s29 < s31) goto L45; goto L58;
 #endif
-L24: if (s18 == s21) goto L25; goto L27;
-L25: (*a4) = UINT64_C(0); goto L26;
-L26: return true;
-L27: if (!(s17 < a0.len)) goto L42; s25 = a0.data[s17]; goto L28;
-L28: if (!(s18 < a0.len)) goto L42; s26 = a0.data[s18]; goto L29;
-L29: goto L30;
-L30: goto L31;
-L31: if (s25 == s26) goto L34; goto L32;
-L32: (*a4) = vv_select32((uint32_t)(s25) < (uint32_t)(s26), UINT64_C(1), UINT64_C(0)); goto L33;
-L33: return true;
-L34: s17 = s17 + UINT64_C(1); goto L35;
-L35: s18 = s18 + UINT64_C(1); goto L36;
-L36: goto L23;
-L37: if (s18 == s21) goto L40; goto L38;
-L38: (*a4) = UINT64_C(1); goto L39;
-L39: return true;
-L40: (*a4) = vv_select(a2 < a3, UINT64_C(1), UINT64_C(0)); goto L41;
-L41: return true;
-L42: return false;
+L45: if (s30 == s33) goto L46; goto L48;
+L46: (*a4) = UINT64_C(0); goto L47;
+L47: return true;
+L48: if (!(s29 < a0.len)) goto L63; s37 = a0.data[s29]; goto L49;
+L49: if (!(s30 < a0.len)) goto L63; s38 = a0.data[s30]; goto L50;
+L50: goto L51;
+L51: goto L52;
+L52: if (s37 == s38) goto L55; goto L53;
+L53: (*a4) = vv_select32((uint32_t)(s37) < (uint32_t)(s38), UINT64_C(1), UINT64_C(0)); goto L54;
+L54: return true;
+L55: s29 = s29 + UINT64_C(1); goto L56;
+L56: s30 = s30 + UINT64_C(1); goto L57;
+L57: goto L44;
+L58: if (s30 == s33) goto L61; goto L59;
+L59: (*a4) = UINT64_C(1); goto L60;
+L60: return true;
+L61: (*a4) = vv_select(a2 < a3, UINT64_C(1), UINT64_C(0)); goto L62;
+L62: return true;
+L63: return false;
 }
 
 #if defined(VIVE_TARGET_CLONES) && !defined(VIVE_DISABLE_ASM)

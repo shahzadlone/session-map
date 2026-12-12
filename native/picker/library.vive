@@ -1,0 +1,77 @@
+places: word
+arithmetic wrapping
+
+# Shared geometry after the browse query: u32 selected overview row at 268,
+# scroll row at 272, row count at 276, u16 input length at 280, 4096 input
+# bytes at 282, review gate at 4378 and u32 viewport page size at 4380.
+# Modal library keys never fall through to tree selection. Field storage is
+# separate from the search query, so cancelling cannot reinterpret form text.
+fn library_step typed:bytes edit state:mutbytes key -> effect
+  mode = state[8]
+  if key == 0x110001
+    if mode == 10
+      if state[9] == 1 return 18
+    state[8] = 0
+    return 0
+  if mode == 6
+    if key == 103 return 20
+    if key == 108 return 21
+    if key == 98 return 22
+    if key == 114 return 23
+    if key == 112 return 24
+    if key == 100 return 25
+    if key == 116 return 32
+    if key == 105 return 19
+    if key == 97 return 33
+    if key == 111 return 18
+    if key == 99 return 17
+  if mode == 7
+    if key == 0x110002 return 26
+    if key in [0x110004, 0x110005, 0x110008, 0x110009] goto scroll
+    size = state.u16le[280]
+    if key == 0x110003
+      while size != 0
+        size--
+        if (state[282 + size] & 192) != 128 break
+    else
+      if size + typed.len > 4096 return 29
+      for i in ..typed.len
+        state[282 + size + i] = typed[i]
+      size += typed.len
+    state.u16le[280] = size
+    return 0
+  if mode == 10
+    if key == 119 return 31
+  if mode == 8
+    if state[4378] == 1
+      if key == 121 return 27
+  if mode == 9
+    count = state.u32le[276]
+    if count == 0 return 0
+    cursor = state.u32le[268]
+    page = state.u32le[4380]
+    if key == 0x110008
+      state.u32le[268] = cursor - min(cursor, page)
+    if key == 0x110009
+      state.u32le[268] = min(count - 1, cursor + page)
+    if key in [0x110004, 107]
+      if cursor != 0
+        state.u32le[268] = cursor - 1
+    if key in [0x110005, 106]
+      if cursor + 1 < count
+        state.u32le[268] = cursor + 1
+    if key == 0x110002 return 17
+    return 0
+  scroll:
+  offset = state.u32le[272]
+  page = state.u32le[4380]
+  if key == 0x110008
+    state.u32le[272] = offset - min(offset, page)
+  if key == 0x110009
+    state.u32le[272] = offset + page
+  if key in [0x110004, 107]
+    if offset != 0
+      state.u32le[272] = offset - 1
+  if key in [0x110005, 106]
+    state.u32le[272] = offset + 1
+  return 0

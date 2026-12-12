@@ -18,6 +18,7 @@ type Entry struct {
 	ID     string `json:"id"`
 	Parent string `json:"parent,omitempty"`
 	Name   string `json:"name"`
+	Order  uint16 `json:"order,omitempty"`
 	Kind   string `json:"kind"`
 	Bay    string `json:"bay_id,omitempty"`
 	Repo   string `json:"repo,omitempty"`

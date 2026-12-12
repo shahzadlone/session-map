@@ -281,6 +281,66 @@ fn render nodes names visible obs labels fields:bytes edit state dst:mutbytes co
   if height < 5 goto resize
   if width < 24 goto resize
   mode, cursor = state[8], state.u32le[0]
+  if mode >= 6
+    expand Line(1, 1)
+    expand PutField(fields, 0)
+    total = state.u32le[276]
+    page = height - 2
+    if mode == 7
+      page--
+    state.u32le[4380] = page
+    first = state.u32le[272]
+    if mode == 9
+      selected = state.u32le[268]
+      if selected < first
+        first = selected
+      if selected >= first + page
+        first = selected - page + 1
+    if total <= page
+      first = 0
+    else
+      first = min(first, total - page)
+    state.u32le[272] = first
+    stop = min(first + page, total)
+    if mode == 8
+      state[4378] = 0
+      if stop == total
+        state[4378] = 1
+    i = first
+    while i < stop
+      y = 2 + i - first
+      if mode == 9
+        if i == state.u32le[268]
+          expand Line(y, 3)
+          expand Put("> ")
+        else
+          expand Line(y, 0)
+          expand Put("  ")
+      else
+        expand Line(y, 0)
+      expand PutField(fields, i + 2)
+      i++
+    if mode == 7
+      expand Line(height - 1, 0)
+      expand Put("> ")
+      size = state.u16le[280]
+      start = size
+      room = width - 3
+      while start != 0
+        at = start - 1
+        while (state[282 + at] & 192) == 128
+          at--
+        cost = 1
+        if start - at != 1
+          cost = 2
+        if cost > room break
+        room -= cost
+        start = at
+      value := state[282 + start,size - start]
+      expand Put(value)
+    expand Line(height, 0)
+    expand PutField(fields, 1)
+    goto done
   if mode == 5
     expand Line(1, 1)
     expand Put("Welcome to Session Map")
@@ -327,7 +387,10 @@ fn render nodes names visible obs labels fields:bytes edit state dst:mutbytes co
     if nodes.len == 36
       expand Put("Empty map")
       expand Line(3, 0)
-      expand Put("session-map add group Work")
+      expand Put("m: library tools | b: review import")
+      if height >= 7
+        expand Line(4, 0)
+        expand Put("CLI: session-map add group Work")
     else
       expand Put("No matches · Esc clears the filter")
   end = min(count, offset + page)
@@ -376,9 +439,9 @@ fn render nodes names visible obs labels fields:bytes edit state dst:mutbytes co
     expand Put("Filter: type · Enter apply · Esc clear")
   else
     if width < 64
-      expand Put("Enter open  p plan  / find  q quit")
+      expand Put("m library  o recovery  / find  q quit")
     else
-      expand Put("Enter open  p plan  f focus  / find  n fresh  r refresh  q quit")
+      expand Put("m library  o recovery  c detail  b import  Enter open  p plan  / find  q quit")
   goto done
   resize:
   expand Line(1, 0)

@@ -1,7 +1,7 @@
 [package]
 name = "picker"
 version = "1"
-sources = ["lib.vive", "render.vive"]
+sources = ["library.vive", "lib.vive", "render.vive"]
 
 [exports]
 decode = "vive_sm_picker_decode"

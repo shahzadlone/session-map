@@ -39,6 +39,8 @@ const (
 	Down
 	Right
 	Left
+	PageUp
+	PageDown
 )
 
 const Timeout = 256
@@ -65,6 +67,12 @@ const (
 	Confirm
 	Fresh
 	Welcome
+	LibraryMenu
+	Form
+	ReviewEdit
+	Overview
+	Detail
+	Result
 )
 
 // Kind is the low two bits; all other facts are independent observations.
@@ -81,6 +89,7 @@ const (
 	Registered
 	Missing
 	RecipeAuthorized
+	RecoveryHistory
 )
 
 type Effect int
@@ -103,6 +112,23 @@ const (
 	NeedContainerApproval
 	NotEnrolled
 	DiskMissing
+	InspectEntry
+	ListRecovery
+	ImportMap
+	AddGroup
+	AddLocal
+	AddBay
+	Rename
+	Reparent
+	Remove
+	NextField
+	ApplyReview
+	Library
+	InputOverflow
+	FreshBlocked
+	RecordOwner
+	Order
+	ImportBay
 )
 
 const nodeBytes = 36
@@ -110,7 +136,9 @@ const nodeBytes = 36
 type Model struct {
 	nodes, order, visible, text []byte
 	obs, labels, fields, dst    []byte
-	state                       [12 + 256]byte
+	state                       [4384]byte
+	panel                       []string
+	panelWidth                  int
 	count                       int
 }
 
@@ -177,7 +205,7 @@ func (m *Model) Row(index int) (int, int, bool) {
 func (m *Model) Step(key rune, facts int) (Effect, error) {
 	var typed [utf8.UTFMax]byte
 	n := 0
-	if m.Mode() == Edit && unicode.IsPrint(key) {
+	if (m.Mode() == Edit || m.Mode() == Form) && unicode.IsPrint(key) {
 		n = utf8.EncodeRune(typed[:], key)
 	}
 	var effect C.uint64_t
@@ -253,6 +281,9 @@ func (m *Model) StatusAt(i int) (string, error) {
 }
 
 func (m *Model) Render(height, width int, color bool, notice Effect) ([]byte, error) {
+	if m.Mode() >= LibraryMenu && width != m.panelWidth && width >= 24 {
+		m.layoutPanel(width)
+	}
 	var style C.uint64_t
 	if color {
 		style = 1

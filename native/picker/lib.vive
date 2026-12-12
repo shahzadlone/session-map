@@ -1,3 +1,5 @@
+import library.vive
+
 places: word
 arithmetic wrapping
 
@@ -60,7 +62,7 @@ fn decode state c -> next event
       next = 9
     return
   if mode >= 2
-    if mode <= 7
+    if mode in [2, 3, 4, 5, 6, 7, 11, 12]
       if c == 27
         next = 1
         return
@@ -70,6 +72,9 @@ fn decode state c -> next event
             if c >= 65
               if c <= 68
                 event = 0x110004 + (c - 65)
+          if mode in [11, 12]
+            if c == 126
+              event = 0x110008 + (mode - 11)
           if mode == 6
             if c == 126
               next = 16
@@ -82,6 +87,10 @@ fn decode state c -> next event
       if mode == 2
         if c == 50
           next = 4
+        if c == 53
+          next = 11
+        if c == 54
+          next = 12
       if mode == 4
         if c == 48
           next = 5
@@ -154,6 +163,14 @@ private fn before names:bytes edit nodes:mutbytes a b -> less
   aa, bb = a * 36, b * 36
   pa, pb = nodes.u32le[aa], nodes.u32le[bb]
   if pa != pb return pa < pb
+  # Ranked siblings precede unranked siblings. Ties use the normal name
+  # comparison. The last two bytes of each node are a portable uint16 rank.
+  ra = nodes[aa + 34] + nodes[aa + 35] * 256
+  rb = nodes[bb + 34] + nodes[bb + 35] * 256
+  if ra != rb
+    if rb == 0 return 1
+    if ra == 0 return 0
+    return ra < rb
   i, j = nodes.u32le[aa + 4], nodes.u32le[bb + 4]
   ie, je = nodes.u32le[aa + 8], nodes.u32le[bb + 8]
   while i < ie
@@ -285,6 +302,8 @@ fn filter text q order:bytes edit nodes visible:mutbytes expand_all -> count
 fn step visible typed:bytes edit nodes state:mutbytes count key facts -> effect
   mode = state[8]
   if key == 0x110000 return 1
+  if mode >= 6
+    return library_step(typed, edit state, key)?
   if mode == 5
     if key == 113 return 1
     if key == 105 return 6
@@ -329,6 +348,11 @@ fn step visible typed:bytes edit nodes state:mutbytes count key facts -> effect
     state[8] = 1
     return 0
   if key == 114 return 3
+  if key == 109 return 28
+  if key == 111 return 18
+  if key == 98 return 19
+  if key == 99
+    if count != 0 return 17
   if count == 0 return 0
   cursor = state.u32le[0]
   guard cursor < count
@@ -345,6 +369,7 @@ fn step visible typed:bytes edit nodes state:mutbytes count key facts -> effect
     if !(facts & 16) return 9
     if facts & 32 return 10
     if !(facts & 128) return 11
+    if facts & 256 return 30
     state[8] = 4
     return 0
   if key in [0x110004, 107]
