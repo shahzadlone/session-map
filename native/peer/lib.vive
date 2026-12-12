@@ -1,0 +1,95 @@
+import host.vive
+places: word
+
+# The host parses bind/serve named options with the shared Vive argv parser.
+fn request verb:bytes argc -> mode
+  if verb == "bind" && argc > 2 return 1
+  if verb == "serve" && argc > 2 return 6
+  if argc != 2 return 0
+  if verb == "unbind" return 2
+  if verb == "status" return 3
+  if verb == "inspect" || verb == "refresh" return 4
+  if verb == "attach" return 5
+  return 0
+
+private fn alnum c -> yes
+  return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57)
+
+# Literal DNS/IPv4 names only (the socket adapter handles numeric IPv6).
+# No config aliases, options, URI, escapes, ports or embedded usernames.
+fn endpoint host user:bytes port ipv6 -> yes
+  guard port > 0, port <= 65535, user.len > 0, user.len <= 64
+  if !alnum(user[0])? return 0
+  for i in ..user.len
+    c = user[i]
+    if !alnum(c)? && c != 95 && c != 45 return 0
+  if ipv6 return 1
+  if host.len == 0 || host.len > 253 return 0
+  n = 0
+  last = 0
+  for i in ..host.len
+    c = host[i]
+    if c == 46
+      if n == 0 || last == 45 return 0
+      n = 0
+    else
+      if !alnum(c)? && (c != 45 || n == 0) return 0
+      n++
+      if n > 63 return 0
+    last = c
+  return n != 0 && last != 45
+
+# Project identity must come from explicit operator pins on both endpoints.
+# The Bay plan is a point-in-time report, not a capability to execute open.
+# Wire states: 1 running, 2 stopped, 3 blocked, 4 unavailable, 5 changed.
+fn state version exact generation wanted_gen, runtime phase decision:bytes -> result
+  if version != 1 return 4
+  if !exact || generation == 0 || generation != wanted_gen return 5
+  if runtime == "running" && phase == "running" && decision == "attach_or_start_guest_entry" return 1
+  if runtime == "stopped" && (phase == "stopped" || phase == "running" || phase == "starting") && decision == "cold_open" return 2
+  return 3
+
+# Effects operate under a local edit lock. No code path takes a connection
+# from a portable entry, nor a permit from a cached observation.
+fn client h mode, kind:bytes matches -> result
+  if kind != "bay" return 1
+  if mode == 1
+    if !matches return 2
+    guard effect(h, 1)?                              # install private approval
+    return 0
+  guard mode >= 2, mode <= 5
+  if !matches return 2
+  if mode == 2
+    guard effect(h, 2)?                              # remove approval, offline
+    return 0
+  if mode == 3
+    guard effect(h, 3)?                              # report cached evidence
+    return 0
+  if mode == 5
+    guard effect(h, 4)?                              # genuine terminal only
+  live = effect(h, 5)?                               # new remote observation
+  guard effect(h, 6)?                                # replace, also on failure
+  if mode == 4
+    guard effect(h, 3)?
+  if live == 4 || live == 5 return 3
+  if mode == 5
+    if live != 1 return 4
+    guard effect(h, 7)?                              # request guarded attach
+  return 0
+
+# On the *actual* SSH channel, the forced-command endpoint selects only
+# its operator-configured target. A project flock spans final identity and
+# phase checks and the running-only runtime exec. Never open/ensure/boot.
+fn serve h attaching -> result
+  guard effect(h, 8)?                                # preexisting registry & exact manifest
+  live = effect(h, 9)?                               # Bay's per-ID plan, not a fleet census
+  if live <= 3
+    current = effect(h, 10)?                         # lock and re-read registration
+    if current != 1
+      live = current
+  if !attaching
+    guard effect(h, 11)?                             # only bounded protocol fields
+    return 0
+  if live != 1 return 4
+  guard effect(h, 12)?                               # pinned running VM; tmux attach only
+  return 0

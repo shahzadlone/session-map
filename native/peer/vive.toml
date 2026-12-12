@@ -1,0 +1,16 @@
+[package]
+name = "peer"
+version = "1"
+sources = ["lib.vive"]
+
+[exports]
+request = "vive_sm_peer_request"
+endpoint = "vive_sm_peer_endpoint"
+state = "vive_sm_peer_state"
+client = "vive_sm_peer_client"
+serve = "vive_sm_peer_serve"
+
+[native]
+trust = ["peer@1/host.vive"]
+[native.headers]
+"peer@1/host.vive" = "host.h"
