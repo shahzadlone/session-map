@@ -1,0 +1,18 @@
+Vive
+Copyright 2026 Vive contributors
+https://github.com/vive-code-lang/vive
+
+Original Vive work is licensed under the Apache License, Version 2.0,
+with the LLVM exception. See LICENSE for the complete terms.
+Contributors retain copyright in their respective contributions.
+
+Bundled Bricolage Grotesque, Source Sans 3 and Source Code Pro fonts retain
+their SIL Open Font License 1.1 terms and copyright notices in the included
+*-OFL.txt files. They are not relicensed under the Vive project license.
+
+Retained third-party source excerpts and patch context retain their upstream
+copyrights and applicable terms. The licensing guide identifies the pinned
+DefraDB Rust records and their separately retained license documents:
+https://github.com/vive-code-lang/vive/blob/main/docs/licensing.md
+
+This notice is informational and does not modify the license terms.

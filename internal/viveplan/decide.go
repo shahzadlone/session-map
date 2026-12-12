@@ -1,8 +1,10 @@
-// Package viveplan provides a finite routing policy compiled from planner.vive.
+// Package viveplan provides the Vive routing policy for observed target state.
 // The host supplies observations and performs any separately authorized action.
 package viveplan
 
-//go:generate sh generate.sh
+import "github.com/shahzadlone/session-map/internal/nativeplan"
+
+//go:generate sh ../../tools/vive-native.sh
 
 const (
 	KindLocal = 1 + iota
@@ -48,25 +50,23 @@ const (
 // ObserveBay reconciles runtime evidence and an opening decision for a
 // registered project. Unknown or contradictory reports never authorize a route.
 func ObserveBay(runtime, decision int) int {
-	if uint(runtime) >= uint(len(observations)) || uint(decision) >= uint(len(observations[0])) {
+	state, ok := nativeplan.ObserveBay(runtime, decision)
+	if !ok {
 		return StateUnverified
 	}
-	return int(observations[runtime][decision])
+	return state
 }
 
-// Decide evaluates the checked Vive policy without loading a native library.
+// Decide calls the linked native policy. The export rejects invalid domain values.
 // An out-of-domain kind cannot run anything. Unknown evidence is not proof
 // of absence; local and container decisions do not depend on Bay evidence.
 func Decide(kind, state int, approved bool) int {
-	if uint(kind) >= uint(len(decisions)) {
-		return Refuse
-	}
-	if uint(state) >= uint(len(decisions[0])) {
+	if uint(state) > StateUnverified {
 		state = StateUnknown
 	}
-	a := 0
-	if approved {
-		a = 1
+	action, ok := nativeplan.Decide(kind, state, approved)
+	if !ok {
+		return Refuse
 	}
-	return int(decisions[kind][state][a])
+	return action
 }

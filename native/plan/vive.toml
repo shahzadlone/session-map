@@ -1,0 +1,11 @@
+[package]
+name = "plan"
+version = "1"
+
+[[module]]
+name = "planner"
+surface = ["lib.vive"]
+
+[exports]
+"planner.decide" = "vive_sm_plan_decide"
+"planner.observe_bay" = "vive_sm_plan_observe_bay"

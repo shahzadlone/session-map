@@ -1,9 +1,9 @@
 GO ?= go
 
-.PHONY: build check test check-vive
+.PHONY: build check test generate-vive check-vive
 build:
 	mkdir -p bin
-	CGO_ENABLED=0 $(GO) build -trimpath -o bin/session-map ./cmd/session-map
+	CGO_ENABLED=1 $(GO) build -trimpath -o bin/session-map ./cmd/session-map
 
 check:
 	$(GO) vet ./...
@@ -11,7 +11,9 @@ check:
 test:
 	$(GO) test ./...
 
-# Separate from the offline Go build. Recompiles both procedures with the
-# pinned Linux toolchain and checks native vs reference vs shipped tables.
+# Installation compiles the checked-in C. Only regeneration needs Vive.
+generate-vive:
+	sh tools/vive-native.sh
+
 check-vive:
-	sh internal/viveplan/generate.sh --check
+	sh tools/vive-native.sh --check
