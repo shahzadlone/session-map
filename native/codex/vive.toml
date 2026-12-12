@@ -1,0 +1,15 @@
+[package]
+name = "codex"
+version = "1"
+sources = ["lib.vive"]
+
+[exports]
+header = "vive_sm_codex_header"
+filename = "vive_sm_codex_filename"
+lookup = "vive_sm_codex_lookup"
+request = "vive_sm_codex_request"
+row = "vive_sm_codex_row"
+prefix = "vive_sm_codex_prefix"
+eligible = "vive_sm_codex_eligible"
+importable = "vive_sm_codex_importable"
+message = "vive_sm_codex_message"

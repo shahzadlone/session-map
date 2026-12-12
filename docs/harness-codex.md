@@ -1,0 +1,38 @@
+# Codex: resume the selected rollout
+
+This adapter targets **unmanaged Linux Codex CLI 0.174.0**. It resumes a chosen conversation, not a process or a pending turn. Binding authorizes a local, unconfined Codex launch; importing data does not. Stop the native writer before transferring. Session Map’s per-UUID lease coordinates Session Map operations, not independent Codex processes or other machines.
+
+```sh
+session-map harness codex inspect "$rollout"
+session-map harness codex bind "$entry" "$checkout" "$rollout"
+session-map harness codex pack "$rollout" ./conversation.codex-pack
+# On the destination: use a fresh CODEX_HOME, pre-create the dated sessions
+# directory, and restore the original checkout at its recorded absolute path.
+session-map harness codex unpack "$uuid" ./conversation.codex-pack "$checkout" "$new_rollout"
+```
+
+Set `CODEX_HOME` explicitly for a nondefault profile; otherwise Codex uses `$HOME/.codex`. `SESSION_MAP_CODEX`, if used, is an **absolute** path to the trusted local executable. Normal active rollouts are `sessions/YYYY/MM/DD/rollout-YYYY-MM-DDThh-mm-ss-UUID.jsonl`; archived rollouts are commonly flat under `archived_sessions/`. `inspect` reads only the selected regular file’s first `session_meta` record. Its thread ID is `payload.id`, **not** the tree-wide `payload.session_id`. Text inside a response is never an ID, cwd, or command. The journal, checkout, and executable are private machine bindings, not portable map fields.
+
+### What actually launches
+
+Codex `resume` accepts a UUID **or a name**, not a rollout path. Session Map issues only `codex resume --no-daemon --strict-config -c 'sqlite_home="…"' --cd CHECKOUT UUID`, never `--last`, `--all`, a name, a prompt, `exec resume`, or a fork. `--cd` selects the explicit working root; `--no-daemon` prevents a shared server’s live writer from taking precedence. Prepare whatever authentication and trusted local configuration you ordinarily need for the eventual interactive launch; they do not travel with the conversation.
+
+At bind and open, the adapter checks the exact header, previously approved journal/executable, recorded canonical cwd, fixed argv, and the complete rollout envelope. It refuses header-only, malformed, oversized, or ambiguous data. It checks both active and archived **filenames**, including compressed and reverted competitors; it does not read neighboring conversations. An archived file can be inspected or packed but not directly resumed: use Codex's own unarchive workflow or unpack to a fresh active profile. There is no file-to-latest fallback.
+
+Codex prefers its SQLite thread record over a filename search. For the approved command the registry directory is explicitly `$CODEX_SQLITE_HOME` if set, else `$CODEX_HOME` (the default profile if neither is set). If an unmanaged TOML setting uses a different SQLite directory, explicitly export its actual canonical directory as `CODEX_SQLITE_HOME` **before** binding. Do not point it at an unrelated database. When `state_5.sqlite` exists, the adapter queries just the selected thread with `/usr/bin/sqlite3` in safe, read-only mode, including WAL state; a different path, cwd, or archive status is a refusal. No row is acceptable only with one exact active filename. Set up a new binding after changing profiles.
+
+The version and policy probe is Codex’s **config-only** `app-server --print-startup-config --strict-config`, not a running server or `thread/resume`. It runs only during explicit bind/open, with a five-second deadline and bounded output, inside new Linux user/network/PID namespaces. It requires a successful unmanaged configuration response. If namespaces are disabled, policy requires online access, an effective managed policy is reported, or Codex is a different version, the adapter refuses rather than guessing which registry will win. The native config loader still runs as your local user; this is not a sandbox for an untrusted binary. Inspect, pack, and unpack do not execute Codex, models, tools, or hooks. Stopping a same-UID writer from modifying files between checks and native startup is outside this local trust boundary.
+
+### What the bundle restores
+
+A `.codex-pack` holds the original basename, an integrity digest, and the exact JSONL bytes of **one self-contained root rollout**. It preserves recorded messages, tool calls/results, compactions, and embedded content without reconstructing prompts or editing cwd/IDs. Both legacy and contiguous, zero-based paginated root rollouts are supported. Paginated history must contain canonical completed message items: a legacy message can produce a native *preview* without a resumable turn. Codex rebuilds its paginated view on native resume; inspecting an unresumed UUID’s metadata is not a recovery drill. Reverted (two-ID), inherited (`history_base`), attached/fork lineage, dependent subagent, unknown-format, and compressed source rollouts are refused. Maximum journal size is 1 GiB, with newline-terminated records smaller than 32 MiB. This is envelope and identity validation, not a substitute for Codex’s own semantics for every nested event.
+
+Unpack requires the full expected UUID, original checkout, and a new explicit path beneath the active profile’s `sessions/`, with the original exact basename. The destination parent must already exist. An existing file, matching active/archived filename, registry entry, symlink component, changed digest, or conflicting checkout is not overwritten or merged. Prefer an empty destination profile to avoid attaching any pre-existing UUID-keyed ancillary state. The bundle’s digest detects corruption; it is not a signature or encryption. Review its provenance and store it privately: conversation bytes can themselves contain sensitive prompts, tool output, machine paths, and inline images.
+
+No global databases, account/session index, titles stored only in indexes, credentials, config, plugins/hooks, shell snapshots, model caches, queue/goals, external attachment files, sibling rollouts, Git data, or worktree files are copied. Referenced external state must be restored separately if needed. Account-scoped data may still be unavailable to a different account. A transfer does not grant permission to restore such state, authorize an entry, or guarantee the provider will accept a subsequent turn.
+
+### Compatibility evidence
+
+The pinned upstream [TUI UUID lookup](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/tui/src/lib.rs), [rollout resolver](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/thread-store/src/local/thread_rollout_resolver.rs), [filename parser](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/rollout/src/rollout_file_name.rs), and [early policy-only command](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/app-server/src/startup_config.rs) explain why an exact filename or an unverified UUID alone is insufficient.
+
+`SESSION_MAP_TEST_CODEX=/absolute/path/to/codex go test ./internal/sessionmap -run '^TestCodex'` enables the native, disconnected readback drill. It packs and unpacks both supported history modes, performs exact verification, calls `thread/resume` without submitting a prompt, and checks for the prior user and assistant messages in the returned legacy turns or in `thread/items/list` for a paginated thread. It uses private temporary homes and an unreachable local provider, not credentials. A separate offline PTY drill with the 0.174.0 binary displayed the chosen UUID’s previous user message and assistant reply without submitting a prompt. This does not test authentication, model continuation, or recovery of excluded state.

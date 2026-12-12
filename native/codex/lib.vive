@@ -1,0 +1,74 @@
+places: word
+arithmetic wrapping
+
+private fn uuid id:bytes -> yes
+  if id.len != 36 return 0
+  for i in ..36
+    b = id[i]
+    if i == 8 || i == 13 || i == 18 || i == 23
+      if b != 45 return 0
+    else
+      if !(b >= 48 && b <= 57 || b >= 97 && b <= 102) return 0
+  return 1
+
+# Only self-contained root rollouts. A history_base is a pointer into another
+# physical file, not history contained in the chosen file.
+fn header kind id cwd mode:bytes independent required -> yes
+  guard kind == "session_meta" && required && independent else no
+  guard uuid(id)? && cwd.len != 0 && cwd[0] == 47 else no
+  return mode == "legacy" || mode == "paginated"
+  no:
+  return 0
+
+# The host validates the timestamp with its calendar codec. Reverted threads
+# can have a distinct rollout ID; those are never approved as singletons.
+fn filename name id:bytes calendar -> yes
+  guard calendar && name.len == 70 && uuid(id)? else no
+  head := name[0,8]
+  key := name[28,36]
+  tail := name[64,6]
+  return head == "rollout-" && name[27] == 45 && key == id && tail == ".jsonl"
+  no:
+  return 0
+
+# No native newest/last fallback. No relocation of recorded cwd; no fuzzy
+# label matching. A missing SQLite row permits an exact filename lookup.
+fn lookup active candidates selected indexed, approved actual dir cwd:bytes -> yes
+  return active && candidates == 1 && selected && (indexed == 0 || indexed == 1) && approved == actual && dir == cwd
+
+private fn packname path:bytes -> yes
+  guard path.len > 11 else no
+  tail := path[path.len - 11,11]
+  return tail == ".codex-pack"
+  no:
+  return 0
+
+fn request count, verb expected archive:bytes -> action
+  if !packname(archive)? return 0
+  if count == 3 && verb == "pack" return 1
+  if count == 5 && verb == "unpack" && uuid(expected)? return 2
+  return 0
+
+# No passive boot to guess a schema, or fallback to a different registry.
+fn eligible version requirements:bytes -> yes
+  return version == "0.174.0" && requirements == "null"
+
+fn importable active candidates indexed -> yes
+  return active && candidates == 0 && indexed == 0
+
+fn prefix index -> byte
+  magic := "session-map codex rollout 1\n"
+  if index >= magic.len return 0
+  return magic[index]
+
+# Only canonical ItemCompleted records rebuild the paginated transcript. A
+# legacy user_message or response_item can furnish a preview, but not a turn.
+fn message paged canonical, kind subtype role item:bytes -> yes
+  if paged
+    return canonical && kind == "event_msg" && subtype == "item_completed" && (item == "UserMessage" || item == "AgentMessage")
+  if kind == "response_item"
+    return subtype == "message" && (role == "user" || role == "assistant")
+  return kind == "event_msg" && (subtype == "user_message" || subtype == "agent_message")
+
+fn row kind:bytes -> yes
+  return kind == "response_item" || kind == "event_msg" || kind == "turn_context" || kind == "compacted" || kind == "dynamic_tools_updated" || kind == "world_state" || kind == "retained_context" || kind == "security_risk_score" || kind == "token_usage_record" || kind == "realtime_item" || kind == "inter_agent_communication" || kind == "inter_agent_communication_metadata"

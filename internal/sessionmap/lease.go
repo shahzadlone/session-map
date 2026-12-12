@@ -9,7 +9,7 @@ import (
 	"syscall"
 )
 
-var errThreadBusy = errors.New("this OMP conversation is already open through Session Map; focus its pane instead")
+var errThreadBusy = errors.New("this conversation is already open through Session Map; focus its pane instead")
 
 // One lock inode per native UUID across maps in the operator's state home.
 // Do not unlink on release: another opener may already hold this inode. The

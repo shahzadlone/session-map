@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/shahzadlone/session-map/internal/nativeharness"
 	"github.com/shahzadlone/session-map/internal/nativepersistence"
 	"github.com/shahzadlone/session-map/internal/nativetree"
 )
@@ -29,6 +30,10 @@ type binding struct {
 	Argv      []string           `json:"argv,omitempty"`
 	Recipe    *recipeApproval    `json:"recipe,omitempty"`
 	ThreadID  string             `json:"omp_session_id,omitempty"`
+	Harness   string             `json:"harness,omitempty"`
+	HarnessID string             `json:"harness_session_id,omitempty"`
+	Journal   string             `json:"journal,omitempty"`
+	Witness   *harnessWitness    `json:"harness_witness,omitempty"`
 	Container *containerApproval `json:"container,omitempty"`
 }
 
@@ -133,6 +138,9 @@ func (s store) bindings() (map[string]binding, error) {
 			if a := v.Recipe; a != nil {
 				facts.Bay, facts.Digest = a.Bay, a.Digest
 				facts.AbsoluteRecipe, facts.PublicRepo = filepath.IsAbs(a.Path), publicRepo(a.Repo)
+			}
+			if (v.Harness == "") != (v.Witness == nil) || !nativeharness.ValidShape(v.Harness, v.HarnessID, v.Journal, v.local(), v.ThreadID != "") {
+				return nil, errors.New("invalid native harness approval")
 			}
 			if err := facts.Validate(); err != nil {
 				return nil, err
