@@ -1,8 +1,15 @@
 # Session Map
 
-![A route diagram branches from Work to a Bay project or a local host program.](docs/media/route-map.svg)
+![Session Map. Routes travel; launch approvals stay local.](docs/media/route-map.svg)
 
-Pick a project by name and open it in the terminal you’re already using. A **Bay** entry opens an enrolled project by ID. A **local** entry runs a program you’ve authorized on this machine. Use either kind on its own, or organize both in one tree.
+Pick the work you meant, not whichever chat was last active in a folder. Press **p** to see what opening an entry would do; press **Enter** to open it in your current terminal. Nothing starts just because you browse the map.
+
+| Where the work lives | What you can do |
+| --- | --- |
+| **Bay microVM** | Open a verified existing project disk. A missing disk calls for recovery, not a fresh clone. |
+| **Rootless Podman** | Review and attach to a locally approved container with persistent storage. It shares the host kernel. [Container guide](docs/reference-containers.md) |
+| **Local · unconfined** | Bind an exact program or [an OMP conversation](docs/thread.md). This gives the program your host user’s access. |
+| **Already open in Herdr or Rex** | Press **f** to focus a [locally pinned pane or block](docs/reference-presenters.md). Focus never launches an agent. |
 
 ## Try a local tree
 
@@ -20,6 +27,7 @@ session-map init
 work=$(session-map add group Work)
 here=$(session-map add --parent "$work" local 'Show directory')
 session-map bind "$here" "$PWD" -- /bin/pwd
+session-map plan "$here" --json       # no launch
 session-map
 ```
 
@@ -29,7 +37,7 @@ Press **→** to expand Work, then **↓** and **Enter** to inspect the working 
 
 ![The picker expands Work, filters for Show directory, reviews the local launch, and runs pwd in /tmp.](docs/media/picker.gif)
 
-Real picker recording with a disposable map. Type `/show` to find the entry even when its group is collapsed. Press **Enter** to apply the filter, **↓** to select the entry, then **Enter** to review. The final `/tmp` is output from `pwd`, not from the picker.
+A real terminal recording with a disposable map. Filter across collapsed groups, inspect the selected route, then review its exact local command before launch. Preview never runs the command. Set `NO_COLOR=1` for the same information without colored highlights.
 
 ## What travels with the map?
 
@@ -37,6 +45,12 @@ Real picker recording with a disposable map. Type `/show` to find the entry even
 - **Private to this machine:** a local route carries no path or command. `bind` records the working directory and exact arguments in private state, keyed by the absolute map filename and entry ID. Copying the map to a different filename does not copy that approval.
 
 **LOCAL UNCONFINED means no sandbox.** The authorized program runs with your host user’s access and environment. Protect the approved map path, and bind only a program and arguments you trust. The picker asks for confirmation; `session-map open ENTRY` uses the binding directly.
+
+## Built with Vive
+
+The [routing policy](internal/viveplan/planner.vive) is written in [Vive](https://github.com/vive-code-lang/vive). Regeneration evaluates every policy input with both native Vive and the Core reference interpreter. The ordinary build uses the checked-in results; it needs no Vive compiler. The Linux terminal, filesystem and external-tool adapters are Go. No model subscription or hosted sandbox is required.
+
+To verify the checked-in policy tables on a development machine, run `sh internal/viveplan/generate.sh --check`. See the [generation script](internal/viveplan/generate.sh) for the compiler pin and offline/source options.
 
 ## Reference
 
