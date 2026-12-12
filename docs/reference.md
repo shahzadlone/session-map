@@ -84,6 +84,22 @@ session-map import-folders --parent "$work" --apply "$HOME/projects"
 
 Preview returns a JSON array of proposed names without editing the map. Apply adds **unbound** local leaves and prints their IDs. Both read only the named directory's immediate children. Hidden entries, non-directories, symlinks, and sibling labels already present are skipped. There is no ongoing scan, implicit `bind`, recursive home search, Git operation, or script execution.
 
+## Open a restored library without retargeting every entry
+
+A Bay **move** preserves its project ID; use the existing portable map on the new host. A backup **fork** deliberately creates new IDs. After a whole-library import, generate a separate tree for those forks rather than editing 50 routes individually:
+
+```sh
+# On the destination, use the same prefix in both commands.
+umask 077
+maps=$(mktemp -d)
+bay verify --key "$KEY" "$LIBRARY" > "$maps/inventory.json" &&
+bay import --key "$KEY" --fork-prefix recovered- "$LIBRARY" &&
+session-map --map "$ORIGINAL_MAP" fork-map --prefix recovered- "$maps/inventory.json" > "$maps/recovered.json" &&
+session-map --map "$maps/recovered.json"
+```
+
+`fork-map` prints portable JSON only. It reads the original map and inventory, not a vault, binding store, VM disk or runtime socket. It preserves the names, entry IDs and nesting of matching Bay leaves; unmapped backup members, unrelated leaves, **all local commands**, fresh-enrollment recipes and machine authorizations are omitted. Never redirect its output over the original map. The inventory alone is not evidence that a disk was imported: wait for `bay import` to succeed. Neither generating nor browsing the tree boots a guest.
+
 ## Fresh enrollment from a portable map
 
 **Restore a backup if you need prior work.** A recipe rebuilds a new project from Git and approved guest settings. It does not restore dirty files, attachments, or conversations. Transfer the map and obtain the reviewed Bay recipe separately; do not include credentials in the public URL or map.

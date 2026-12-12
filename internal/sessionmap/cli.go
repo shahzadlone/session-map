@@ -26,6 +26,7 @@ const usage = `session-map [--map FILE] [COMMAND]
   recipe (--repo HTTPS_URL --digest SHA256 | --clear) ENTRY
   bind-recipe ENTRY /ABS/REVIEWED_RECIPE     approve local bytes for fresh enrollment
   enroll --fresh ENTRY                       create new project; never recover or open
+  fork-map --prefix PREFIX INVENTORY.json    print a Bay-only tree for restored backup forks
   bind ENTRY DIR -- /ABS/PROGRAM [ARG ...]  authorize a local launch
   unbind ENTRY | bindings            revoke or inspect local authorizations
   import-folders [--parent GROUP] [--apply] DIR   preview or add unbound entries
@@ -82,6 +83,8 @@ func (s store) command(cmd string, args []string, out io.Writer) error {
 		})
 	}
 	switch cmd {
+	case "fork-map":
+		return s.forkMap(args, out)
 	case "tui", "open", "list", "bindings", "enroll":
 		t, err := s.load()
 		if err != nil {
