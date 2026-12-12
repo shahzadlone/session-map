@@ -85,6 +85,45 @@ func TestRecipeRequiresIndependentApprovalOfExactTarget(t *testing.T) {
 	}
 	rejection(t, s, "no machine-local binding", "open", id)
 }
+func TestFreshEnrollmentRechecksDisplayedTargetAndApproval(t *testing.T) {
+	s, id, file, _ := recipeFixture(t)
+	tr, err := s.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := tr.Entries[tr.index(id)]
+	b, err := s.bindings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown := b[id].Recipe
+	// A stale confirmation must be rejected before consulting the registry.
+	t.Setenv("SESSION_MAP_BAY", filepath.Join(t.TempDir(), "no-bay"))
+	expectStale := func(want string) {
+		t.Helper()
+		var out bytes.Buffer
+		err := s.enroll(selected, shown, &out)
+		if err == nil || !strings.Contains(err.Error(), want) || out.Len() != 0 {
+			t.Fatalf("stale confirmation: want %q, got %v output=%q", want, err, out.String())
+		}
+	}
+
+	// Same bytes and same target, but approval for another reviewed path.
+	other := filepath.Join(t.TempDir(), "second-review.json")
+	if err := os.WriteFile(other, []byte(recipeBytes), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run(t, s, "bind-recipe", id, other)
+	expectStale("no matching approval")
+
+	run(t, s, "unbind", id)
+	expectStale("no matching approval")
+
+	// The newly approved route is valid on its own, not for this selection.
+	run(t, s, "recipe", "--repo", "https://example.org/other.git", "--digest", pin(recipeBytes), id)
+	run(t, s, "bind-recipe", id, file)
+	expectStale("portable recipe changed")
+}
 func TestFreshMachineEnrollsOnlyReviewedSnapshot(t *testing.T) {
 	src, id, file, _ := recipeFixture(t)
 	content, err := os.ReadFile(src.path)

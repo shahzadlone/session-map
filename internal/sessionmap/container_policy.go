@@ -10,26 +10,22 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/shahzadlone/session-map/internal/nativecontainer"
 )
 
-var volumeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
-
-func below(p, dir string) bool { return strings.HasPrefix(p, dir+"/") }
-func guestVolumePath(p string) bool {
-	if !absoluteDirName(p) || !cleanName(p) || strings.Contains(p, ":") {
-		return false
+func containerEvidenceError(code int, messages ...string) error {
+	if code == 0 {
+		return nil
 	}
-	for _, reserved := range []string{"/dev", "/proc", "/sys", "/run", "/etc", "/var/run", "/tmp", "/var/tmp"} {
-		if p == reserved || below(p, reserved) || below(reserved, p) {
-			return false
-		}
+	if code > 0 && code <= len(messages) {
+		return errors.New(messages[code-1])
 	}
-	return true
+	return errors.New("invalid container inspection evidence")
 }
 
 type podmanInfo struct {
@@ -43,15 +39,15 @@ type podmanInfo struct {
 	}
 }
 
-func explicitFalse(p *bool) bool { return p != nil && !*p }
 func (i podmanInfo) check() error {
-	if !explicitFalse(i.Host.ServiceIsRemote) || !i.Host.Security.Rootless || !i.Host.Security.SeccompEnabled {
-		return errors.New("a verified local, rootless, seccomp-enabled Podman engine is required")
-	}
-	if !explicitFalse(i.Store.TransientStore) || !absoluteDirName(i.Store.GraphRoot) || !absoluteDirName(i.Store.RunRoot) || i.Store.VolumePath != filepath.Join(i.Store.GraphRoot, "volumes") {
-		return errors.New("unverified persistent Podman storage roots")
-	}
-	return nil
+	var r nativecontainer.Record
+	r.OptionalFlags(i.Host.ServiceIsRemote)
+	r.Flags(i.Host.Security.Rootless, i.Host.Security.SeccompEnabled)
+	r.OptionalFlags(i.Store.TransientStore)
+	r.Text(i.Store.GraphRoot, i.Store.RunRoot, i.Store.VolumePath)
+	return containerEvidenceError(nativecontainer.Engine(r),
+		"a verified local, rootless, seccomp-enabled Podman engine is required",
+		"unverified persistent Podman storage roots")
 }
 
 type podmanMount struct {
@@ -92,29 +88,50 @@ type podmanContainer struct {
 	}
 }
 
-func (c *podmanContainer) check() error {
-	s, h := c.State, &c.HostConfig
-	if !digestPattern.MatchString(c.Image) || c.Pod == nil || *c.Pod != "" || c.Rootfs == nil || *c.Rootfs != "" || !c.Config.Tty || !c.Config.OpenStdin || c.IsInfra || c.IsService || len(c.Dependencies) != 0 {
-		return errors.New("expected a standalone interactive image-backed container")
+func (c *podmanContainer) check(expectedID string) (int, error) {
+	s, h := &c.State, &c.HostConfig
+	var r nativecontainer.Record
+	r.Text(expectedID, c.ID, c.Image)
+	r.OptionalText(c.Pod)
+	r.OptionalText(c.Rootfs)
+	r.Flags(c.Config.Tty, c.Config.OpenStdin, c.IsInfra, c.IsService)
+	r.Count(len(c.Dependencies))
+	r.Text(s.Status)
+	r.OptionalFlags(s.Running, s.Paused, s.Restarting, s.Dead)
+	r.Flags(s.Checkpointed)
+	r.OptionalFlags(h.Privileged, h.AutoRemove)
+	r.Flags(h.ReadonlyRootfs)
+	r.Count(len(h.SecurityOpt))
+	if len(h.SecurityOpt) > 0 {
+		r.Text(h.SecurityOpt[0])
 	}
-	if s.Running == nil || !explicitFalse(s.Paused) || !explicitFalse(s.Restarting) || !explicitFalse(s.Dead) || s.Checkpointed || !(s.Status == "running" && *s.Running || (s.Status == "exited" || s.Status == "stopped") && !*s.Running) {
-		return errors.New("container is neither running nor previously started and stopped")
+	r.Count(len(h.Devices) + len(h.CapAdd) + len(h.GroupAdd) + len(h.VolumesFrom) + len(h.Tmpfs) + len(h.PortBindings) + len(c.Config.Secrets))
+	r.Text(c.Config.SdNotifySocket, h.NetworkMode, h.PidMode, h.UTSMode, h.CgroupMode, h.IpcMode)
+	r.OptionalText(h.UsernsMode)
+	r.Count(len(c.Mounts))
+	r.Count(len(h.Binds))
+	if len(c.Mounts) > 0 {
+		m := &c.Mounts[0]
+		r.Text(m.Type, m.Driver)
+		r.Flags(m.RW)
+		r.Text(m.SubPath, m.Propagation, m.Name, m.Destination)
+		r.Flags(cleanName(m.Destination))
 	}
-	if !explicitFalse(h.Privileged) || !explicitFalse(h.AutoRemove) || !h.ReadonlyRootfs || len(h.SecurityOpt) != 1 || h.SecurityOpt[0] != "no-new-privileges" || len(h.Devices)+len(h.CapAdd)+len(h.GroupAdd)+len(h.VolumesFrom)+len(h.Tmpfs)+len(h.PortBindings)+len(c.Config.Secrets) != 0 || c.Config.SdNotifySocket != "" {
-		return errors.New("privileged, transient or unverifiable container security configuration")
+	if len(h.Binds) > 0 {
+		r.Text(h.Binds[0])
 	}
-	if h.NetworkMode != "none" || h.PidMode != "private" || h.UTSMode != "private" || h.CgroupMode != "private" || (h.IpcMode != "private" && h.IpcMode != "shareable") || h.UsernsMode == nil || (*h.UsernsMode != "" && *h.UsernsMode != "private") {
-		return errors.New("container must have private namespaces and network none")
+	reason, action := nativecontainer.Inspect(r)
+	if err := containerEvidenceError(reason,
+		"expected a standalone interactive image-backed container",
+		"container is neither running nor previously started and stopped",
+		"privileged, transient or unverifiable container security configuration",
+		"container must have private namespaces and network none",
+		"expected exactly one persistent named volume, no host binds",
+		"unverified volume mount or extra host access",
+		"Podman did not report the exact container ID"); err != nil {
+		return 0, err
 	}
-	if len(c.Mounts) != 1 || len(h.Binds) != 1 {
-		return errors.New("expected exactly one persistent named volume, no host binds")
-	}
-	m := c.Mounts[0]
-	bind := m.Name + ":" + m.Destination
-	if m.Type != "volume" || m.Driver != "local" || !m.RW || m.SubPath != "" || (m.Propagation != "" && m.Propagation != "rprivate" && m.Propagation != "private") || !volumeName.MatchString(m.Name) || !guestVolumePath(m.Destination) || !(h.Binds[0] == bind || strings.HasPrefix(h.Binds[0], bind+":")) {
-		return errors.New("unverified volume mount or extra host access")
-	}
-	return nil
+	return action, nil
 }
 
 type podmanVolume struct {
@@ -156,93 +173,90 @@ type containerOCI struct {
 // Inspect.Mounts excludes runtime-injected mounts. Check the actual local OCI
 // spec as well; e.g. a host socket from mounts.conf must not pass as a volume.
 func (o *containerOCI) check(c *podmanContainer, runDir string) error {
-	p := o.Process
-	if !o.Root.Readonly || !p.Terminal || !p.NoNewPrivileges || p.Capabilities == nil || len(p.Args) == 0 || p.Args[0] == "" || !filepath.IsAbs(p.Cwd) || len(o.Linux.Devices) != 0 || !slices.Contains([]string{"SCMP_ACT_ERRNO", "SCMP_ACT_KILL", "SCMP_ACT_KILL_PROCESS", "SCMP_ACT_KILL_THREAD"}, o.Linux.Seccomp.DefaultAction) {
-		return errors.New("unverified OCI process isolation or seccomp profile")
+	p := &o.Process
+	var r nativecontainer.Record
+	r.Flags(o.Root.Readonly, p.Terminal, p.NoNewPrivileges, p.Capabilities != nil)
+	r.Count(len(o.Linux.Devices))
+	r.Text(o.Linux.Seccomp.DefaultAction, p.Cwd)
+	r.Vector(p.Args)
+	r.Text(c.Path)
+	r.Vector(c.Args)
+	r.Text(c.Config.WorkingDir)
+	var caps, hooks int
+	for _, group := range p.Capabilities {
+		caps += len(group)
 	}
-	if c.Path != p.Args[0] || !slices.Equal(c.Args, p.Args[1:]) || c.Config.WorkingDir != p.Cwd {
-		return errors.New("configured primary process differs from the effective OCI process")
+	for _, group := range o.Hooks {
+		hooks += len(group)
 	}
-	for _, caps := range p.Capabilities {
-		if len(caps) != 0 {
-			return errors.New("container capabilities must all be dropped")
-		}
+	r.Count(caps)
+	r.Count(hooks)
+	if err := containerEvidenceError(nativecontainer.Process(r),
+		"unverified OCI process isolation or seccomp profile",
+		"configured primary process differs from the effective OCI process",
+		"container capabilities must all be dropped",
+		"OCI hooks are not supported"); err != nil {
+		return err
 	}
-	for _, hooks := range o.Hooks {
-		if len(hooks) != 0 {
-			return errors.New("OCI hooks are not supported")
-		}
+
+	ns := o.Linux.Namespaces
+	slices.SortFunc(ns, func(x, y struct{ Type, Path string }) int { return strings.Compare(x.Type, y.Type) })
+	r = r[:0]
+	for _, n := range ns {
+		r.Text(n.Type, n.Path)
 	}
-	ns := map[string]bool{}
-	for _, n := range o.Linux.Namespaces {
-		if n.Path != "" || ns[n.Type] {
-			return errors.New("external or duplicate OCI namespace")
-		}
-		ns[n.Type] = true
+	if err := containerEvidenceError(nativecontainer.Namespaces(r),
+		"external or duplicate OCI namespace",
+		"missing private OCI pid namespace",
+		"missing private OCI mount namespace",
+		"missing private OCI uts namespace",
+		"missing private OCI ipc namespace",
+		"missing private OCI cgroup namespace",
+		"missing private OCI network namespace"); err != nil {
+		return err
 	}
-	for _, n := range []string{"pid", "mount", "uts", "ipc", "cgroup", "network"} {
-		if !ns[n] {
-			return fmt.Errorf("missing private OCI %s namespace", n)
-		}
-	}
+
 	m := c.Mounts[0]
-	seen := map[string]bool{}
+	r = r[:0]
+	r.Text(m.Destination, m.Source, c.StaticDir, runDir)
 	for _, v := range o.Mounts {
-		if seen[v.Destination] || !allowedOCIMount(v, m, c.StaticDir, runDir) {
-			return fmt.Errorf("unrecognized OCI mount at %q", v.Destination)
-		}
-		if v.Type == "bind" && v.Destination != m.Destination {
-			// The generated /etc/hosts name alone doesn't prove its inode is a
-			// regular file (a read-only bind of a socket still permits connect).
-			path, err := filepath.EvalSymlinks(v.Source)
-			if err != nil || path != v.Source {
-				return fmt.Errorf("unverifiable generated OCI mount at %q", v.Destination)
-			}
-			fi, err := os.Stat(path)
-			if err != nil || !(v.Destination == "/dev/shm" && fi.IsDir() || v.Destination != "/dev/shm" && fi.Mode().IsRegular()) {
-				return fmt.Errorf("unexpected generated OCI mount at %q", v.Destination)
-			}
-		}
-		for earlier := range seen {
-			if below(earlier, v.Destination) {
+		r.Text(v.Destination)
+	}
+	for _, v := range o.Mounts {
+		r.Text(v.Type, v.Source)
+		r.Count(len(v.Options))
+		r.Text(v.Options...)
+	}
+	actions := make([]byte, len(o.Mounts))
+	reason := nativecontainer.Mounts(r, actions)
+	if reason < 0 {
+		return errors.New("invalid OCI mount evidence")
+	}
+	for i, v := range o.Mounts {
+		if reason != 0 && i == reason/4 {
+			if reason%4 == 2 {
 				return errors.New("OCI mount shadows a previous mount")
 			}
+			return fmt.Errorf("unrecognized OCI mount at %q", v.Destination)
 		}
-		seen[v.Destination] = true
+		if actions[i] == 0 {
+			continue
+		}
+		// A read-only bind of a socket still permits connect. Verify the
+		// generated file/directory named by the native mount rule.
+		path, err := filepath.EvalSymlinks(v.Source)
+		if err != nil || path != v.Source {
+			return fmt.Errorf("unverifiable generated OCI mount at %q", v.Destination)
+		}
+		fi, err := os.Stat(path)
+		if err != nil || !(actions[i] == 1 && fi.Mode().IsRegular() || actions[i] == 2 && fi.IsDir()) {
+			return fmt.Errorf("unexpected generated OCI mount at %q", v.Destination)
+		}
 	}
-	if !seen[m.Destination] {
+	if reason != 0 {
 		return errors.New("persistent volume missing from OCI specification")
 	}
 	return nil
-}
-func allowedOCIMount(v ociMount, m podmanMount, static, run string) bool {
-	for _, opt := range v.Options {
-		if slices.Contains([]string{"shared", "rshared", "slave", "rslave"}, opt) {
-			return false
-		}
-	}
-	switch v.Destination {
-	case m.Destination:
-		return v.Type == "bind" && v.Source == m.Source && !slices.Contains(v.Options, "ro")
-	case "/etc/hosts", "/etc/hostname", "/etc/resolv.conf", "/run/.containerenv":
-		return v.Type == "bind" && v.Source == filepath.Join(run, filepath.Base(v.Destination)) && slices.Contains(v.Options, "ro")
-	case "/dev/shm":
-		return v.Type == "bind" && v.Source == filepath.Join(static, "shm") || v.Type == "tmpfs" && v.Source == "shm"
-	case "/tmp", "/var/tmp", "/run", "/dev":
-		return v.Type == "tmpfs" && v.Source == "tmpfs"
-	case "/proc":
-		return v.Type == "proc" && v.Source == "proc"
-	case "/dev/pts":
-		return v.Type == "devpts" && v.Source == "devpts" && slices.Contains(v.Options, "newinstance")
-	case "/dev/mqueue":
-		return v.Type == "mqueue" && v.Source == "mqueue"
-	case "/sys":
-		return v.Type == "sysfs" && v.Source == "sysfs" && slices.Contains(v.Options, "ro")
-	case "/sys/fs/cgroup":
-		return v.Type == "cgroup" && v.Source == "cgroup" && slices.Contains(v.Options, "ro")
-	default:
-		return false
-	}
 }
 
 func canonicalDirID(path string) (string, error) {
@@ -303,86 +317,87 @@ func checkVolumeMounts(path, volumeRoot string) error {
 			return errors.New("malformed host mount inventory")
 		}
 		mount := esc.Replace(fields[4])
-		if mount == volumeRoot || mount == filepath.Dir(path) || mount == path || below(mount, path) {
+		if nativecontainer.ExternalMount(mount, path, volumeRoot) {
 			return errors.New("named volume contains an external filesystem mount")
 		}
 	}
 	return s.Err()
 }
 
-func verifyContainer(p podmanClient, info podmanInfo, c *podmanContainer, v podmanVolume) (containerApproval, containerReview, error) {
-	var a containerApproval
-	var r containerReview
-	m := c.Mounts[0]
-	st := info.Store
-	var options map[string]string
-	if v.Name != m.Name || v.Driver != "local" || v.Scope != "local" || v.Anonymous || v.NeedsCopyUp || v.StorageID != "" || v.CreatedAt.IsZero() || json.Unmarshal(v.Options, &options) != nil || len(options) != 0 || v.Mountpoint != filepath.Join(st.VolumePath, m.Name, "_data") || m.Source != v.Mountpoint {
-		return a, r, errors.New("expected existing initialized local named volume with no mount options")
-	}
-	volID, err := canonicalDirID(v.Mountpoint)
-	if err != nil {
-		return a, r, fmt.Errorf("persistent volume storage: %w", err)
-	}
-	if err := checkVolumeMounts(v.Mountpoint, st.VolumePath); err != nil {
-		return a, r, err
-	}
-	if (c.Driver != "vfs" && c.Driver != "overlay") || c.GraphDriver.Name != c.Driver {
-		return a, r, errors.New("unverified container storage driver")
-	}
-	suffix := filepath.Join(c.Driver+"-containers", c.ID, "userdata")
-	if c.StaticDir != filepath.Join(st.GraphRoot, suffix) || c.OCIConfigPath != filepath.Join(c.StaticDir, "config.json") {
-		return a, r, errors.New("missing or unexpected effective OCI configuration location")
-	}
-	if _, err := canonicalDirID(c.StaticDir); err != nil {
-		return a, r, err
-	}
-	o, err := readContainerOCI(c.OCIConfigPath)
-	if err != nil {
-		return a, r, err
-	}
-	if err := o.check(c, filepath.Join(st.RunRoot, suffix)); err != nil {
-		return a, r, err
-	}
-	layer := o.Root.Path
-	var lowerIDs []string
-	if c.Driver == "overlay" {
-		layer = c.GraphDriver.Data["UpperDir"]
-		if filepath.Base(layer) != "diff" || !digestPattern.MatchString(filepath.Base(filepath.Dir(layer))) || o.Root.Path != filepath.Join(filepath.Dir(layer), "merged") {
-			return a, r, errors.New("unverified container overlay layer")
+func (x *containerRun) storageEffect(op nativecontainer.Operation) error {
+	c, v := x.c, x.v
+	m, st := &c.Mounts[0], &x.info.Store
+	var evidence nativecontainer.Record
+	switch op {
+	case nativecontainer.CheckVolume:
+		var options map[string]string
+		evidence.Text(v.Name, m.Name, v.Driver, v.Scope, v.StorageID)
+		evidence.Flags(v.Anonymous, v.NeedsCopyUp, !v.CreatedAt.IsZero(), json.Unmarshal(v.Options, &options) == nil)
+		evidence.Count(len(options))
+		evidence.Text(v.Mountpoint, m.Source, st.VolumePath)
+		if !nativecontainer.Volume(evidence) {
+			return errors.New("expected existing initialized local named volume with no mount options")
 		}
-		for _, lower := range strings.Split(c.GraphDriver.Data["LowerDir"], ":") {
-			resolved, err := filepath.EvalSymlinks(lower)
-			if err != nil || !below(resolved, filepath.Join(st.GraphRoot, "overlay")) {
-				return a, r, errors.New("missing or unverifiable underlying image layer")
-			}
-			id, err := canonicalDirID(resolved)
-			if err != nil {
-				return a, r, err
-			}
-			lowerIDs = append(lowerIDs, id)
+	case nativecontainer.PinVolume:
+		id, err := canonicalDirID(v.Mountpoint)
+		if err != nil {
+			return fmt.Errorf("persistent volume storage: %w", err)
 		}
-	} else if filepath.Dir(layer) != filepath.Join(st.GraphRoot, "vfs", "dir") || !digestPattern.MatchString(filepath.Base(layer)) {
-		return a, r, errors.New("unexpected vfs container layer")
+		x.volumeID = id
+	case nativecontainer.ReadMountInventory:
+		return checkVolumeMounts(v.Mountpoint, st.VolumePath)
+	case nativecontainer.CheckStorage:
+		evidence.Text(c.Driver, c.GraphDriver.Name, st.GraphRoot, c.ID, c.StaticDir, c.OCIConfigPath)
+		return containerEvidenceError(nativecontainer.Storage(evidence), "unverified container storage driver", "missing or unexpected effective OCI configuration location")
+	case nativecontainer.CheckStaticDir:
+		_, err := canonicalDirID(c.StaticDir)
+		return err
+	case nativecontainer.ReadOCI:
+		var err error
+		x.oci, err = readContainerOCI(c.OCIConfigPath)
+		return err
+	case nativecontainer.CheckOCI:
+		runDir := filepath.Join(st.RunRoot, c.Driver+"-containers", c.ID, "userdata")
+		return x.oci.check(c, runDir)
+	case nativecontainer.CheckLayer:
+		x.layer = x.oci.Root.Path
+		if c.Driver == "overlay" {
+			x.layer = c.GraphDriver.Data["UpperDir"]
+		}
+		evidence.Text(c.Driver, st.GraphRoot, x.layer, x.oci.Root.Path)
+		return containerEvidenceError(nativecontainer.Layer(evidence), "unverified container overlay layer", "unexpected vfs container layer", "unverified container root filesystem")
+	case nativecontainer.PinLayers:
+		if c.Driver == "overlay" {
+			for lower := range strings.SplitSeq(c.GraphDriver.Data["LowerDir"], ":") {
+				resolved, err := filepath.EvalSymlinks(lower)
+				if err != nil || !nativecontainer.Lower(resolved, st.GraphRoot) {
+					return errors.New("missing or unverifiable underlying image layer")
+				}
+				id, err := canonicalDirID(resolved)
+				if err != nil {
+					return err
+				}
+				x.lowerIDs = append(x.lowerIDs, id)
+			}
+		}
+		id, err := canonicalDirID(x.layer)
+		if err != nil {
+			return fmt.Errorf("container layer missing: %w", err)
+		}
+		x.rootID = id
+	case nativecontainer.MakeReview:
+		// Canonicalize siblings only after checking the original mount order.
+		o := &x.oci
+		slices.SortFunc(o.Mounts, func(a, b ociMount) int { return strings.Compare(a.Destination, b.Destination) })
+		h := sha256.New()
+		if err := json.NewEncoder(h).Encode([]any{c.Image, v.CreatedAt, x.lowerIDs, o.Process, o.Linux.Seccomp, o.Mounts}); err != nil {
+			return err
+		}
+		x.approval = containerApproval{Client: x.client, ID: c.ID, Volume: v.Name, Destination: m.Destination, Identity: hex.EncodeToString(h.Sum(nil)), VolumeDir: podmanDirectory{v.Mountpoint, x.volumeID}, LayerDir: podmanDirectory{x.layer, x.rootID}}
+		action := [...]containerAction{1: startPrimary, 2: attachPrimary}[x.action]
+		x.review = containerReview{Kind: "rootless-container", ID: c.ID, Image: c.Image, Volume: v.Name, Destination: m.Destination, Cwd: o.Process.Cwd, Argv: o.Process.Args, Status: c.State.Status, Action: action}
+	default:
+		return errors.New("unknown native container storage operation")
 	}
-	if !absoluteDirName(layer) || !below(layer, filepath.Join(st.GraphRoot, c.Driver)) {
-		return a, r, errors.New("unverified container root filesystem")
-	}
-	rootID, err := canonicalDirID(layer)
-	if err != nil {
-		return a, r, fmt.Errorf("container layer missing: %w", err)
-	}
-	// Podman may emit unrelated sibling mounts in a different order on restart.
-	// Parent-after-child and duplicate destinations were already refused.
-	slices.SortFunc(o.Mounts, func(x, y ociMount) int { return strings.Compare(x.Destination, y.Destination) })
-	h := sha256.New()
-	if err := json.NewEncoder(h).Encode([]any{c.Image, v.CreatedAt, lowerIDs, o.Process, o.Linux.Seccomp, o.Mounts}); err != nil {
-		return a, r, err
-	}
-	a = containerApproval{Client: p, ID: c.ID, Volume: v.Name, Destination: m.Destination, Identity: hex.EncodeToString(h.Sum(nil)), VolumeDir: podmanDirectory{v.Mountpoint, volID}, LayerDir: podmanDirectory{layer, rootID}}
-	action := "start existing primary process and attach"
-	if c.State.Status == "running" {
-		action = "attach to running primary process"
-	}
-	r = containerReview{Kind: "rootless-container", ID: c.ID, Image: c.Image, Volume: v.Name, Destination: m.Destination, Cwd: o.Process.Cwd, Argv: o.Process.Args, Status: c.State.Status, Action: action}
-	return a, r, nil
+	return nil
 }

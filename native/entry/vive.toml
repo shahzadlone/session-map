@@ -1,0 +1,12 @@
+[package]
+name = "entry"
+version = "1"
+
+[exports]
+entry = "vive_sm_entry"
+
+[native]
+trust = ["entry@1/host.vive"]
+
+[native.headers]
+"entry@1/host.vive" = "entry_host.h"

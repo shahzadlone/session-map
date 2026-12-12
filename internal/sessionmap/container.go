@@ -12,6 +12,9 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/shahzadlone/session-map/internal/nativecontainer"
+	"github.com/shahzadlone/session-map/internal/nativetree"
 )
 
 // A binding chooses a local engine and store once. Neither portable map data nor
@@ -31,7 +34,7 @@ type podmanDirectory struct {
 	FileID string `json:"file_id"`
 }
 
-func (d podmanDirectory) valid() bool { return absoluteDirName(d.Path) && d.FileID != "" }
+func (d podmanDirectory) valid() bool { return nativecontainer.AbsoluteDir(d.Path) && d.FileID != "" }
 func (d podmanDirectory) check() error {
 	id, err := canonicalDirID(d.Path)
 	if err != nil {
@@ -55,12 +58,11 @@ type containerApproval struct {
 
 func (a *containerApproval) containerID() string { return a.ID }
 func (a *containerApproval) valid() bool {
-	return a != nil && a.Client.valid() && digestPattern.MatchString(a.ID) && volumeName.MatchString(a.Volume) && guestVolumePath(a.Destination) && digestPattern.MatchString(a.Identity) && a.VolumeDir.valid() && a.LayerDir.valid()
+	return a != nil && a.Client.valid() && nativetree.Digest(a.ID) && cleanName(a.Destination) && nativecontainer.ApprovalVolume(a.Volume, a.Destination) && nativetree.Digest(a.Identity) && a.VolumeDir.valid() && a.LayerDir.valid()
 }
 
-func absoluteDirName(p string) bool { return p != "/" && filepath.IsAbs(p) && filepath.Clean(p) == p }
 func (p podmanClient) valid() bool {
-	return absoluteDirName(p.Path) && p.FileID != "" && absoluteDirName(p.Home) && absoluteDirName(p.Config) && absoluteDirName(p.Data) && absoluteDirName(p.Run) && absoluteDirName(p.Hooks)
+	return p.FileID != "" && nativecontainer.AbsoluteDir(p.Path) && nativecontainer.AbsoluteDir(p.Home) && nativecontainer.AbsoluteDir(p.Config) && nativecontainer.AbsoluteDir(p.Data) && nativecontainer.AbsoluteDir(p.Run) && nativecontainer.AbsoluteDir(p.Hooks)
 }
 
 func podmanFileID(path string) (string, error) {
@@ -77,7 +79,7 @@ func podmanFileID(path string) (string, error) {
 
 func (s store) newPodmanClient(path string) (podmanClient, error) {
 	var p podmanClient
-	if !absoluteDirName(path) {
+	if !nativecontainer.AbsoluteDir(path) {
 		return p, errors.New("Podman requires an explicit absolute executable path")
 	}
 	path, err := filepath.EvalSymlinks(path)
@@ -124,10 +126,6 @@ func (p podmanClient) env() []string {
 	return []string{"PATH=/usr/bin:/bin", "HOME=" + p.Home, "XDG_CONFIG_HOME=" + p.Config, "XDG_DATA_HOME=" + p.Data, "XDG_RUNTIME_DIR=" + p.Run}
 }
 
-func (p podmanClient) podmanArgs(args ...string) []string {
-	return append([]string{"--remote=false", "--default-mounts-file=/dev/null", "--hooks-dir=" + p.Hooks}, args...)
-}
-
 func (p podmanClient) checkHooks() error {
 	st, err := os.Lstat(p.Hooks)
 	if err != nil {
@@ -147,195 +145,216 @@ func (p podmanClient) checkHooks() error {
 	return nil
 }
 
-func (p podmanClient) inspectJSON(dst any, args ...string) error {
+func (p podmanClient) inspectJSON(dst any, verb string, argv []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, p.Path, p.podmanArgs(args...)...)
+	cmd := exec.CommandContext(ctx, p.Path, argv...)
 	cmd.Env = p.env()
 	cmd.Dir = "/"
 	cmd.WaitDelay = 200 * time.Millisecond
 	var output cappedOutput
 	cmd.Stdout = &output
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("local Podman %s inspection unavailable: %w", args[0], err)
+		return fmt.Errorf("local Podman %s inspection unavailable: %w", verb, err)
 	}
 	if err := json.Unmarshal(output.buf.Bytes(), dst); err != nil {
-		return fmt.Errorf("invalid Podman %s inspection: %w", args[0], err)
+		return fmt.Errorf("invalid Podman %s inspection: %w", verb, err)
 	}
 	return nil
 }
 
+type containerAction string
+
+const (
+	startPrimary  containerAction = "start existing primary process and attach"
+	attachPrimary containerAction = "attach to running primary process"
+)
+
 type containerReview struct {
-	Kind        string   `json:"kind"`
-	ID          string   `json:"container_id"`
-	Image       string   `json:"image_id"`
-	Volume      string   `json:"volume"`
-	Destination string   `json:"destination"`
-	Cwd         string   `json:"guest_cwd"`
-	Argv        []string `json:"primary_argv"`
-	Status      string   `json:"status"`
-	Action      string   `json:"action"`
+	Kind        string          `json:"kind"`
+	ID          string          `json:"container_id"`
+	Image       string          `json:"image_id"`
+	Volume      string          `json:"volume"`
+	Destination string          `json:"destination"`
+	Cwd         string          `json:"guest_cwd"`
+	Argv        []string        `json:"primary_argv"`
+	Status      string          `json:"status"`
+	Action      containerAction `json:"action"`
 }
 
-func (p podmanClient) inspect(id string) (containerApproval, containerReview, error) {
-	var a containerApproval
-	var r containerReview
-	if os.Geteuid() == 0 {
-		return a, r, errors.New("rootless Podman requires a non-root operator")
+// All evidence and OS handles belong to one synchronous native transaction.
+// The provider does not advance the transaction or select a Podman subcommand.
+type containerRun struct {
+	store
+	out      io.Writer
+	operands []string
+	podman   string
+	lock     *os.File
+	tree     tree
+	entry    entry
+	bindings map[string]binding
+	previous *containerApproval
+	client   podmanClient
+	id       string
+	argv     []string
+	info     podmanInfo
+	found    []podmanContainer
+	volumes  []podmanVolume
+	c        *podmanContainer
+	v        *podmanVolume
+	oci      containerOCI
+	layer    string
+	volumeID string
+	rootID   string
+	lowerIDs []string
+	action   int
+	approval containerApproval
+	review   containerReview
+}
+
+func (x *containerRun) Word(field uint64, literal string) error {
+	switch field {
+	case 0:
+	case 1:
+		literal += x.client.Hooks
+	case 2:
+		literal += x.id
+	case 3:
+		literal += x.c.Mounts[0].Name
+	default:
+		return errors.New("unknown native Podman argument")
 	}
-	if !digestPattern.MatchString(id) {
-		return a, r, errors.New("expected the full 64-character lowercase container ID (not a name or image)")
+	x.argv = append(x.argv, literal)
+	return nil
+}
+
+func (x *containerRun) Effect(op nativecontainer.Operation, arg uint64) (uint64, error) {
+	var err error
+	switch op {
+	case nativecontainer.BindFlags:
+		f := flags("container bind")
+		f.StringVar(&x.podman, "podman", "/usr/bin/podman", "trusted local Podman executable")
+		if err = f.Parse(x.operands); err != nil {
+			return 0, err
+		}
+		x.operands = f.Args()
+		return uint64(len(x.operands)) + 1, nil
+	case nativecontainer.Lock:
+		x.lock, err = x.lockDirectory()
+	case nativecontainer.LoadMap:
+		x.tree, err = x.load()
+	case nativecontainer.SelectEntry:
+		i := x.tree.index(x.operands[arg])
+		if i < 0 || x.tree.Entries[i].Kind != "container" {
+			return 2, nil
+		}
+		x.entry = x.tree.Entries[i]
+	case nativecontainer.LoadBindings:
+		x.bindings, err = x.store.bindings()
+		if err == nil {
+			x.previous = x.bindings[x.entry.ID].Container
+		}
+	case nativecontainer.CreateClient:
+		x.client, err = x.newPodmanClient(x.podman)
+		x.id = x.operands[1]
+	case nativecontainer.UseApproval:
+		if !x.previous.valid() {
+			return 2, nil
+		}
+		x.client, x.id = x.previous.Client, x.previous.ID
+	case nativecontainer.CheckPinnedDir:
+		if arg == 0 {
+			err = x.previous.VolumeDir.check()
+		} else {
+			err = x.previous.LayerDir.check()
+		}
+	case nativecontainer.CheckID:
+		if !nativetree.Digest(x.id) {
+			return 2, nil
+		}
+	case nativecontainer.CheckExecutable:
+		var id string
+		id, err = podmanFileID(x.client.Path)
+		if err == nil && id != x.client.FileID {
+			return 2, nil
+		}
+	case nativecontainer.CheckHooks:
+		err = x.client.checkHooks()
+	case nativecontainer.Podman:
+		argv := x.argv
+		x.argv = x.argv[:0]
+		switch arg {
+		case nativecontainer.Info:
+			err = x.client.inspectJSON(&x.info, "info", argv)
+		case nativecontainer.ContainerInspect:
+			err = x.client.inspectJSON(&x.found, "container", argv)
+			return uint64(len(x.found)) + 1, err
+		case nativecontainer.VolumeInspect:
+			err = x.client.inspectJSON(&x.volumes, "volume", argv)
+			if len(x.volumes) > 0 {
+				x.v = &x.volumes[0]
+			}
+			return uint64(len(x.volumes)) + 1, err
+		case nativecontainer.Start, nativecontainer.Attach:
+			fmt.Fprintf(os.Stderr, "ROOTLESS CONTAINER (shared host kernel): %s %s, volume %q at %q\n", x.review.Action, x.id, x.review.Volume, x.review.Destination)
+			if err = os.Chdir("/"); err == nil {
+				err = syscall.Exec(x.client.Path, append([]string{x.client.Path}, argv...), x.client.env())
+			}
+		default:
+			return 0, errors.New("unknown native Podman request")
+		}
+	case nativecontainer.CheckEngine:
+		err = x.info.check()
+	case nativecontainer.CheckContainer:
+		x.c = &x.found[0]
+		x.action, err = x.c.check(x.id)
+		return uint64(x.action), err
+	case nativecontainer.SaveApproval:
+		x.bindings[x.entry.ID] = binding{Container: &x.approval}
+		err = x.saveBindings(x.bindings)
+	case nativecontainer.CompareApproval:
+		if x.approval != *x.previous {
+			return 2, nil
+		}
+	case nativecontainer.PrintReview:
+		err = json.NewEncoder(x.out).Encode(x.review)
+	default:
+		err = x.storageEffect(op)
 	}
-	fileID, err := podmanFileID(p.Path)
+	return 1, err
+}
+
+func containerResult(code int, err error) error {
 	if err != nil {
-		return a, r, err
+		return err
 	}
-	if fileID != p.FileID {
-		return a, r, errors.New("Podman executable changed; review and rebind")
-	}
-	if err := p.checkHooks(); err != nil {
-		return a, r, err
-	}
-	var info podmanInfo
-	if err := p.inspectJSON(&info, "info", "--format", "json"); err != nil {
-		return a, r, err
-	}
-	if err := info.check(); err != nil {
-		return a, r, err
-	}
-	var containers []podmanContainer
-	if err := p.inspectJSON(&containers, "container", "inspect", id); err != nil {
-		return a, r, err
-	}
-	if len(containers) != 1 || containers[0].ID != id {
-		return a, r, errors.New("Podman did not report the exact container ID")
-	}
-	c := &containers[0]
-	if err := c.check(); err != nil {
-		return a, r, err
-	}
-	var vols []podmanVolume
-	if err := p.inspectJSON(&vols, "volume", "inspect", c.Mounts[0].Name); err != nil {
-		return a, r, err
-	}
-	if len(vols) != 1 {
-		return a, r, errors.New("persistent volume missing or ambiguous")
-	}
-	return verifyContainer(p, info, c, vols[0])
-}
-
-func (a *containerApproval) review() (containerReview, error) {
-	if !a.valid() {
-		return containerReview{}, errors.New("container has no machine-local approval")
-	}
-	// Even "podman info" can initialize an absent store. Check the pinned
-	// directories without invoking a runtime before inspecting that store.
-	if err := a.VolumeDir.check(); err != nil {
-		return containerReview{}, err
-	}
-	if err := a.LayerDir.check(); err != nil {
-		return containerReview{}, err
-	}
-	now, r, err := a.Client.inspect(a.ID)
-	if err != nil {
-		return r, err
-	}
-	if now != *a {
-		return r, errors.New("container configuration or persistent storage changed; review and rebind")
-	}
-	return r, nil
-}
-
-func (r containerReview) launchArgs() []string {
-	if r.Status == "running" {
-		return []string{"container", "attach", r.ID}
-	}
-	return []string{"container", "start", "--attach", "--interactive", r.ID}
+	return containerEvidenceError(code,
+		"usage: container bind [--podman /absolute/podman] ENTRY FULL_ID | container inspect ENTRY | container open --reviewed ENTRY",
+		"expected a container entry ID",
+		"container has no machine-local approval",
+		"rootless Podman requires a non-root operator",
+		"expected the full 64-character lowercase container ID (not a name or image)",
+		"Podman executable changed; review and rebind",
+		"container configuration or persistent storage changed; review and rebind",
+		"not a container entry",
+		"Podman did not report the exact container ID",
+		"persistent volume missing or ambiguous")
 }
 
 func launchContainer(e entry, a *containerApproval) error {
-	if e.Kind != "container" {
-		return errors.New("not a container entry")
-	}
-	r, err := a.review()
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(os.Stderr, "ROOTLESS CONTAINER (shared host kernel): %s %s, volume %q at %q\n", r.Action, r.ID, r.Volume, r.Destination)
-	if err := os.Chdir("/"); err != nil {
-		return err
-	}
-	return syscall.Exec(a.Client.Path, append([]string{a.Client.Path}, a.Client.podmanArgs(r.launchArgs()...)...), a.Client.env())
+	x := containerRun{previous: a}
+	return containerResult(nativecontainer.Open(&x, e.Kind, os.Geteuid()))
 }
 
 func (s store) containerCommand(args []string, out io.Writer) error {
-	usage := errors.New("usage: container bind [--podman /absolute/podman] ENTRY FULL_ID | container inspect ENTRY | container open --reviewed ENTRY")
-	if len(args) < 2 {
-		return usage
+	x := containerRun{store: s, out: out}
+	if len(args) > 0 {
+		x.operands = args[1:]
 	}
-	op, args := args[0], args[1:]
-	podman := "/usr/bin/podman"
-	switch op {
-	case "bind":
-		f := flags("container bind")
-		f.StringVar(&podman, "podman", podman, "trusted local Podman executable")
-		if err := f.Parse(args); err != nil {
-			return err
+	defer func() {
+		if x.lock != nil {
+			x.lock.Close()
 		}
-		args = f.Args()
-		if len(args) != 2 {
-			return usage
-		}
-	case "inspect":
-		if len(args) != 1 {
-			return usage
-		}
-	case "open":
-		if len(args) != 2 || args[0] != "--reviewed" {
-			return usage
-		}
-		args = args[1:]
-	default:
-		return usage
-	}
-	return s.locked(func() error {
-		t, err := s.load()
-		if err != nil {
-			return err
-		}
-		i := t.index(args[0])
-		if i < 0 || t.Entries[i].Kind != "container" {
-			return errors.New("expected a container entry ID")
-		}
-		b, err := s.bindings()
-		if err != nil {
-			return err
-		}
-		a := b[args[0]].Container
-		var r containerReview
-		switch op {
-		case "open":
-			return launchContainer(t.Entries[i], a)
-		case "inspect":
-			r, err = a.review()
-		case "bind":
-			p, err := s.newPodmanClient(podman)
-			if err != nil {
-				return err
-			}
-			approval, review, err := p.inspect(args[1])
-			if err != nil {
-				return err
-			}
-			b[args[0]] = binding{Container: &approval}
-			if err = s.saveBindings(b); err != nil {
-				return err
-			}
-			r = review
-		}
-		if err != nil {
-			return err
-		}
-		return json.NewEncoder(out).Encode(r)
-	})
+	}()
+	return containerResult(nativecontainer.Command(&x, args, os.Geteuid()))
 }

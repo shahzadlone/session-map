@@ -1,0 +1,54 @@
+import host.vive
+places: word
+
+# Both frontends pass exact argv elements as [u64le length, uninterpreted bytes].
+# A byte offset of zero denotes an implicit command; even an explicitly empty
+# argument begins after its length. The map always starts unset.
+fn entry ctx count, wire:bytes -> status
+  pos, remaining, mapoff, mapsize = 0, count, 0, 0
+  options:
+  if remaining == 0 goto verb
+  n = wire.u64le[pos]?
+  text = pos + 8
+  arg := wire[text,n]?
+  # The common argv grammar's sole global binding is the string option "map".
+  action, consumed, slot, lo, hi = option("\x03\x00\x00\x00\x00\x00\x00\x00\x00map", arg, remaining)?
+  if action == 0
+    if consumed == 1
+      pos = text + n
+      remaining--
+    goto verb
+  if action == 1 return notice(ctx, action, text, n)?
+  if action == 2 return notice(ctx, action, 0, 0)?
+  if action in [3, 4] return notice(ctx, action, text+lo, hi-lo)?
+  pos = text + n
+  if action == 5
+    mapoff, mapsize = text + lo, hi - lo
+  else
+    guard action == 6
+    mapsize = wire.u64le[pos]?
+    mapoff = pos + 8
+    pos = mapoff + mapsize
+  remaining -= consumed
+  goto options
+
+  verb:
+  if remaining == 0
+    guard pos == wire.len
+    handle = prepare(ctx, mapoff, mapsize, 0, 0, pos, 0)?
+    if handle == 0 return 0
+    return run_command(handle, "tui", "", 0)?
+  size = wire.u64le[pos]?
+  start = pos + 8
+  name := wire[start,size]?
+  kind = command(name, remaining)?
+  if kind == 1 return notice(ctx, 2, 0, 0)?
+  tail, operands = start + size, remaining - 1
+  firstoff, firstsize = tail, 0
+  if operands > 0
+    firstsize = wire.u64le[tail]?
+    firstoff = tail + 8
+  first := wire[firstoff,firstsize]?
+  handle = prepare(ctx, mapoff, mapsize, start, size, tail, operands)?
+  if handle == 0 return 0
+  return run_command(handle, name, first, operands)?

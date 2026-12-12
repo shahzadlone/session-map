@@ -3,9 +3,10 @@ package sessionmap
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
+
 	"strings"
 	"testing"
 )
@@ -36,6 +37,83 @@ func deny(t *testing.T, s store, args ...string) {
 		t.Fatalf("accepted %q", args)
 	}
 }
+func TestTreeDepthAndEntryLimits(t *testing.T) {
+	// Leaves precede their parents, and all 9,936 leaves share the deepest
+	// group. File order must not affect index construction or the depth cap.
+	const groups = 64
+	var tr tree
+	tr.Version = 1
+	tr.Entries = make([]entry, 10000)
+	groupID := func(i int) string { return fmt.Sprintf("%032x", i+1) }
+	deepest := groupID(9999)
+	for i := range tr.Entries {
+		tr.Entries[i] = entry{ID: groupID(i), Name: "leaf", Kind: "local", Parent: deepest}
+	}
+	for i := 10000 - groups; i < 10000; i++ {
+		e := &tr.Entries[i]
+		e.Kind = "group"
+		e.Parent = ""
+		if i > 10000-groups {
+			e.Parent = groupID(i - 1)
+		}
+	}
+	if err := tr.validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range []int{0, 9999} {
+		if got := tr.index(groupID(i)); got != i {
+			t.Fatalf("index %d: %d", i, got)
+		}
+	}
+	if tr.index(groupID(10000)) != -1 {
+		t.Fatal("absent entry acquired an index")
+	}
+	tr.Entries = append(tr.Entries, entry{ID: groupID(10000), Name: "extra", Kind: "local"})
+	if err := tr.validate(); err == nil {
+		t.Fatal("accepted 10,001 entries")
+	}
+	tr.Entries = tr.Entries[:10000]
+	tr.Entries[0].Kind = "group"
+	tr.Entries[1].Parent = tr.Entries[0].ID
+	if err := tr.validate(); err == nil || !strings.Contains(err.Error(), "64 nested groups") {
+		t.Fatalf("accepted or misdiagnosed 65 parents: %v", err)
+	}
+	tr.Entries[0].Parent = tr.Entries[0].ID
+	if err := tr.validate(); err == nil {
+		t.Fatal("accepted self-parent cycle")
+	}
+}
+
+func TestTreeRejectsMalformedPortableFields(t *testing.T) {
+	const route = "https://example.org/repo"
+	id := strings.Repeat("a", 32)
+	group := entry{ID: id, Name: "A", Kind: "group"}
+	for _, tc := range []struct {
+		row    entry
+		reason string
+	}{
+		{entry{ID: strings.ToUpper(id), Name: "a", Kind: "local"}, "entry ID or name"},
+		{entry{ID: id, Name: "\x1b", Kind: "bay", Bay: "work"}, "entry ID or name"},
+		{entry{ID: id, Name: "a", Kind: "unknown"}, "unknown kind"},
+		{entry{ID: id, Name: "a", Kind: "container", Repo: route}, "belong only on Bay"},
+		{entry{ID: id, Name: "a", Kind: "bay", Bay: strings.Repeat("x", 65)}, "Bay ID"},
+		{entry{ID: id, Name: "a", Kind: "bay", Bay: "work", Repo: route}, "portable recipe"},
+		{entry{ID: id, Name: "a", Kind: "bay", Bay: "work", Digest: strings.Repeat("b", 64)}, "portable recipe"},
+		{entry{ID: id, Name: "a", Kind: "bay", Bay: "work", Repo: route, Digest: strings.Repeat("B", 64)}, "portable recipe"},
+		{entry{ID: id, Name: "a", Kind: "local", Parent: id}, "missing group parent"},
+		{entry{ID: id, Name: "a", Kind: "group", Parent: "absent"}, "missing group parent"},
+	} {
+		tr := tree{Version: 1, Entries: []entry{tc.row}}
+		if err := tr.validate(); err == nil || !strings.Contains(err.Error(), tc.reason) {
+			t.Errorf("%+v: wanted %q, got %v", tc.row, tc.reason, err)
+		}
+	}
+	tr := tree{Version: 1, Entries: []entry{group, group}}
+	if err := tr.validate(); err == nil || !strings.Contains(err.Error(), "duplicate entry") {
+		t.Fatalf("duplicate ID: %v", err)
+	}
+}
+
 func TestBindingIdentityAndRevocation(t *testing.T) {
 	s := sandbox(t)
 	g := run(t, s, "add", "group", "one")
@@ -141,18 +219,6 @@ func TestFolderImportIsPreviewFirst(t *testing.T) {
 		deny(t, s, "open", id)
 	}
 	if got := run(t, s, "bindings"); got != "{}" {
-		t.Fatal(got)
-	}
-}
-func TestKeysDiscardPasteAndControlStrings(t *testing.T) {
-	var d keys
-	var got []string
-	for _, b := range []byte("\x1b[200~q\r\x1b[A\x1b[201~\x1b]0;q\r\x07\x1bOA\x1b[Bé") {
-		if k := d.feed(b); k != "" {
-			got = append(got, k)
-		}
-	}
-	if !slices.Equal(got, []string{"up", "down", "é"}) {
 		t.Fatal(got)
 	}
 }

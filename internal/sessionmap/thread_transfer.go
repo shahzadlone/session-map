@@ -8,231 +8,226 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
-	"strings"
 	"syscall"
+
+	"github.com/shahzadlone/session-map/internal/nativethread"
 )
 
-// Transfers are short-lived lock owners. Unlike a launch, never pass their
-// lease on to the native CLI or processes it might leave running.
-func (s store) transferLease(id string) (*os.File, error) {
-	f, err := s.threadLease(id)
-	if err == nil {
-		syscall.CloseOnExec(int(f.Fd()))
-	}
-	return f, err
+// One transfer owns its fds and codec buffers. Vive orders effects, checks
+// archive completeness and identity, and decides when to publish or import.
+// There is deliberately no binding or launch effect on this capability.
+type threadTransfer struct {
+	store
+	out      io.Writer
+	expected string
+	archive  string
+	source   string
+	checkout string
+
+	lease, file    *os.File
+	stage, staged  string
+	omp, dir, dest string
+	journal        threadInfo
+	nativePath     journalOutput
+	tar            *tar.Reader
+	member         *tar.Header
+	reader         *bufio.Reader
+	inventory      nativethread.Inventory
+	missing        []string
 }
 
-func (s store) packThread(path, dest string, out io.Writer) error {
-	h, err := readThreadHeader(path)
-	if err != nil {
-		return err
-	}
-	lease, err := s.transferLease(h.ID)
-	if err != nil {
-		return err
-	}
-	defer lease.Close()
-	p, err := threadOMP()
-	if err != nil {
-		return err
-	}
-	abs, err := filepath.Abs(dest)
-	if err != nil {
-		return err
-	}
-	if _, err = os.Lstat(abs); err == nil {
-		return fmt.Errorf("archive already exists: %q", abs)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	// OMP's native pack replaces its output. Stage privately and publish by
-	// no-replace hard link on the same filesystem, even if two packs race.
-	dir, err := os.MkdirTemp(filepath.Dir(abs), ".thread-pack-*")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	staged := filepath.Join(dir, "session.tar")
-	cmd := exec.Command(p, "session", "pack", h.Path, staged)
-	cmd.Stderr = os.Stderr // OMP warns here about referenced blobs it could not pack.
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("OMP pack: %w", err)
-	}
-	if err := os.Chmod(staged, 0600); err != nil {
-		return err
-	}
-	if err := os.Link(staged, abs); err != nil {
-		return fmt.Errorf("publishing new archive without replacement: %w", err)
-	}
-	return json.NewEncoder(out).Encode(struct {
-		ID      string `json:"id"`
-		Archive string `json:"archive"`
-	}{h.ID, abs})
+func (t *threadTransfer) run(verb int) error {
+	defer func() {
+		if t.file != nil {
+			t.file.Close()
+		}
+		if t.stage != "" {
+			os.RemoveAll(t.stage)
+		}
+		if t.lease != nil {
+			t.lease.Close()
+		}
+	}()
+	return nativethread.Drive(verb, t.effect)
 }
 
-// Native unpack validates blob checksums, but (unlike pack) does not warn
-// about references omitted from an incomplete archive. Check membership in
-// the transfer, not whether this host happens to have that blob cached.
-func inspectThreadPack(f *os.File, expected string) ([]string, error) {
-	const maxArchive = 2 << 30 // native OMP's in-memory archive limit
-	st, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if st.Size() > maxArchive {
-		return nil, errors.New("OMP archive exceeds 2 GiB")
-	}
-	have := map[string]bool{}
-	refs := map[string]bool{}
-	manifest := false
-	tr := tar.NewReader(f)
-	buf := bufio.NewReaderSize(nil, 32*1024)
-	for {
-		h, err := tr.Next()
+func (t *threadTransfer) effect(op string, arg uint64) (uint64, error) {
+	var err error
+	switch op {
+	case "selected header":
+		t.journal, err = readThreadHeader(t.source)
+		t.expected = t.journal.ID
+	case "acquire lease":
+		t.lease, err = t.acquireThreadLease(t.expected, false)
+	case "resolve omp":
+		t.omp, err = threadOMP()
+	case "probe destination":
+		t.dest, err = filepath.Abs(t.archive)
+		if err != nil {
+			return 0, err
+		}
+		_, err = os.Lstat(t.dest)
+		if errors.Is(err, os.ErrNotExist) {
+			return 1, nil
+		}
+		return 2, err
+	case "refuse existing archive":
+		return 0, fmt.Errorf("archive already exists: %q", t.dest)
+	case "create private stage":
+		t.stage, err = os.MkdirTemp(filepath.Dir(t.dest), ".thread-pack-*")
+		t.staged = filepath.Join(t.stage, "session.tar")
+	case "omp pack":
+		// OMP needs the actual source pathname to locate adjacent artifacts.
+		cmd := exec.Command(t.omp, "session", "pack", t.journal.Path, t.staged)
+		cmd.Stderr = os.Stderr
+		if err := cmd.Run(); err != nil {
+			return 0, fmt.Errorf("OMP pack: %w", err)
+		}
+	case "open staged archive":
+		t.file, err = threadFile(t.staged)
+	case "protect staged archive":
+		err = t.file.Chmod(0600)
+	case "link without replacement":
+		if err := os.Link(t.staged, t.dest); err != nil {
+			return 0, fmt.Errorf("publishing new archive without replacement: %w", err)
+		}
+	case "report pack":
+		err = json.NewEncoder(t.out).Encode(struct {
+			ID      string `json:"id"`
+			Archive string `json:"archive"`
+		}{t.expected, t.dest})
+	case "resolve destination checkout":
+		t.dir, err = threadCWD(t.checkout)
+	case "open approved archive":
+		t.file, err = threadFile(t.archive)
+	case "archive size":
+		st, err := t.file.Stat()
+		if err != nil {
+			return 0, err
+		}
+		t.tar = tar.NewReader(t.file)
+		return uint64(st.Size()) + 1, nil
+	case "next member":
+		t.member, err = t.tar.Next()
 		if err == io.EOF {
-			break
+			return 10, nil
 		}
 		if err != nil {
-			return nil, err
+			return 0, err
 		}
-		// Only canonical regular members/directories: an alternate spelling or
-		// link must never make the native reader select a different manifest.
-		name := h.Name
-		if h.Typeflag == tar.TypeDir {
-			name = strings.TrimSuffix(name, "/")
-		} else if h.Typeflag != tar.TypeReg {
-			return nil, errors.New("unexpected non-regular OMP pack member")
+		return uint64(nativethread.Member(t.member, arg&1 != 0, arg&2 != 0)) + 1, nil
+	case "manifest identity":
+		data, err := io.ReadAll(t.tar) // bounded by Vive before this effect
+		if err != nil {
+			return 0, err
 		}
-		if name == "." || !fs.ValidPath(name) || strings.ContainsRune(name, '\\') {
-			return nil, errors.New("invalid OMP pack member name")
+		var m threadFields
+		if err := json.Unmarshal(data, &m); err != nil {
+			return 0, err
 		}
-		switch {
-		case h.Name == "manifest.json":
-			var m threadFields
-			if manifest || h.Size > 64*1024 {
-				return nil, errors.New("ambiguous or oversized OMP manifest")
-			}
-			if err := json.NewDecoder(tr).Decode(&m); err != nil {
-				return nil, err
-			}
-			var version int
-			if json.Unmarshal(m["version"], &version) != nil || version != 1 || m.text("id") != expected {
-				return nil, errors.New("OMP manifest does not match the approved UUID and archive version; nothing imported")
-			}
-			manifest = true
-		case h.Typeflag == tar.TypeReg && strings.HasPrefix(h.Name, "blobs/"):
-			hash := strings.TrimPrefix(h.Name, "blobs/")
-			if digestPattern.MatchString(hash) {
-				have[hash] = true
-			}
-		case h.Name == "session.jsonl" || (strings.HasPrefix(h.Name, "artifacts/") && strings.HasSuffix(h.Name, ".jsonl")):
-			buf.Reset(tr)
-			if err := threadBlobRefs(buf, refs); err != nil {
-				return nil, err
-			}
+		var version int
+		if json.Unmarshal(m["version"], &version) != nil || !nativethread.ManifestID(version, t.expected, m.text("id")) {
+			return 2, nil
 		}
+	case "begin journal":
+		if t.reader == nil {
+			t.reader = bufio.NewReaderSize(t.tar, 2*bufio.MaxScanTokenSize)
+		} else {
+			t.reader.Reset(t.tar)
+		}
+	case "packed header":
+		// Keep the prefetched bytes for the reference scanner, including any
+		// message bytes in the window after the first two header lines.
+		prefix, err := t.reader.Peek(t.reader.Size())
+		if err != nil && err != io.EOF {
+			return 0, err
+		}
+		packed, err := decodeThreadHeader(bytes.NewReader(prefix), t.member.Name)
+		if err != nil {
+			return 0, err
+		}
+		if !nativethread.PackedID(t.expected, packed.ID) {
+			return 2, nil
+		}
+		if arg != 0 && nativethread.SessionResult(false, t.expected, packed.ID, t.journal.CWD, t.journal.CWD, packed.CWD) != nativethread.SameID {
+			return 3, nil
+		}
+	case "inventory blob":
+		err = t.inventory.Packed(t.member.Name[len("blobs/"):])
+	case "scan references":
+		err = threadBlobRefs(t.reader, &t.inventory)
+	case "finish inventory":
+		t.missing, err = t.inventory.Missing()
+		if len(t.missing) != 0 {
+			fmt.Fprintf(os.Stderr, "warning: archive lacks %d referenced image blob(s); those attachments may be missing after import\n", len(t.missing))
+		}
+	case "rewind approved inode":
+		_, err = t.file.Seek(0, io.SeekStart)
+	case "omp unpack fd":
+		cmd := exec.Command(t.omp, "session", "unpack", "/proc/self/fd/3", "--cwd", t.dir)
+		cmd.ExtraFiles = []*os.File{t.file}
+		cmd.Stderr, cmd.Stdout = os.Stderr, &t.nativePath
+		if err := cmd.Run(); err != nil {
+			return 0, fmt.Errorf("OMP unpack: %w", err)
+		}
+	case "landed header":
+		path := nativethread.ResultPath(t.nativePath.buf.Bytes())
+		if path == "" {
+			return 0, errors.New("OMP unpack did not return one absolute journal path; no binding changed")
+		}
+		t.journal, err = readThreadHeader(path)
+	case "landed identity":
+		return uint64(nativethread.SessionResult(true, t.expected, t.journal.ID, t.dir, t.dir, t.journal.CWD)) + 1, nil
+	case "report import":
+		mode := "same-id"
+		if arg == nativethread.Fork {
+			mode = "fork"
+			fmt.Fprintf(os.Stderr, "warning: unpack produced independent fork %s, not the original conversation %s; no binding changed\n", t.journal.ID, t.expected)
+		}
+		err = json.NewEncoder(t.out).Encode(struct {
+			threadInfo
+			SourceID string   `json:"source_id"`
+			Identity string   `json:"identity"`
+			Missing  []string `json:"missing_archive_blobs"`
+		}{t.journal, t.expected, mode, t.missing})
+	default:
+		return 0, fmt.Errorf("unknown native transfer effect %q", op)
 	}
-	if !manifest {
-		return nil, errors.New("missing OMP pack manifest; nothing imported")
-	}
-	missing := []string{}
-	for hash := range refs {
-		if !have[hash] {
-			missing = append(missing, hash)
-		}
-	}
-	sort.Strings(missing)
-	return missing, nil
+	return 1, err
 }
 
-// Scan without materializing transcripts or assuming that a single JSONL
-// message fits in RAM. Peek handles a reference spanning a buffer boundary.
-func threadBlobRefs(r *bufio.Reader, refs map[string]bool) error {
-	const prefix = "lob:sha256:" // ReadSlice consumes the first 'b'.
+// The native scanner owns the restart offset. Keep a partial reference in
+// the reader's existing buffer; never allocate a journal-sized byte slice.
+func threadBlobRefs(r *bufio.Reader, inventory *nativethread.Inventory) error {
 	for {
-		_, err := r.ReadSlice('b')
-		switch err {
-		case io.EOF:
+		window, err := r.Peek(r.Size())
+		n, scanErr := inventory.Scan(window)
+		if scanErr != nil {
+			return scanErr
+		}
+		if err == io.EOF {
 			return nil
-		case bufio.ErrBufferFull:
-			continue
-		case nil:
-		default:
+		}
+		if err != nil {
 			return err
 		}
-		p, _ := r.Peek(len(prefix) + 64)
-		if len(p) == len(prefix)+64 && bytes.HasPrefix(p, []byte(prefix)) && digestPattern.Match(p[len(prefix):]) {
-			refs[string(p[len(prefix):])] = true
-			r.Discard(len(p))
+		if n == 0 {
+			return errors.New("OMP blob scan window too small")
 		}
+		r.Discard(n)
 	}
 }
 
-func (s store) unpackThread(expected, archive, cwd string, out io.Writer) error {
-	lease, err := s.transferLease(expected)
-	if err != nil {
-		return err
+// Linux accepts at most PATH_MAX-1 pathname bytes plus the optional LF. Do
+// not buffer an unbounded diagnostic stream as if it were a selected path.
+type journalOutput struct{ buf bytes.Buffer }
+
+func (w *journalOutput) Write(p []byte) (int, error) {
+	if len(p) > syscall.PathMax-w.buf.Len() {
+		return 0, errors.New("OMP unpack returned an oversized path")
 	}
-	defer lease.Close()
-	dir, err := threadCWD(cwd)
-	if err != nil {
-		return err
-	}
-	f, err := threadFile(archive)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	missing, err := inspectThreadPack(f, expected)
-	if err != nil {
-		return err
-	}
-	if len(missing) != 0 {
-		fmt.Fprintf(os.Stderr, "warning: archive lacks %d referenced image blob(s); those attachments may be missing after import\n", len(missing))
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	p, err := threadOMP()
-	if err != nil {
-		return err
-	}
-	// Import the approved inode, not a fresh lookup of the archive pathname.
-	cmd := exec.Command(p, "session", "unpack", "/proc/self/fd/3", "--cwd", dir)
-	cmd.ExtraFiles = []*os.File{f}
-	cmd.Stderr = os.Stderr // keep native replaced/forked notes and diagnostics
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("OMP unpack: %w", err)
-	}
-	// The native CLI contract is one path, not shell text. Do not select it,
-	// authorize a host command, or use untrusted content as a working dir.
-	path := strings.TrimSuffix(stdout.String(), "\n")
-	if !filepath.IsAbs(path) || strings.ContainsAny(path, "\r\n") {
-		return errors.New("OMP unpack did not return one absolute journal path; no binding changed")
-	}
-	h, err := readThreadHeader(path)
-	if err != nil {
-		return err
-	}
-	if h.CWD != dir {
-		return errors.New("unpacked OMP header cwd does not match selected destination; no binding changed")
-	}
-	mode := "same-id"
-	if h.ID != expected {
-		mode = "fork"
-		fmt.Fprintf(os.Stderr, "warning: unpack produced independent fork %s, not the original conversation %s; no binding changed\n", h.ID, expected)
-	}
-	return json.NewEncoder(out).Encode(struct {
-		threadInfo
-		SourceID string   `json:"source_id"`
-		Identity string   `json:"identity"`
-		Missing  []string `json:"missing_archive_blobs"`
-	}{h, expected, mode, missing})
+	return w.buf.Write(p)
 }

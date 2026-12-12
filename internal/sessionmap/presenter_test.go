@@ -180,6 +180,14 @@ func TestPresenterLiveHerdr(t *testing.T) {
 	if o.Focused == nil || *o.Focused || o.Target != pane || o.Activity != "unknown" {
 		t.Fatalf("pin did not leave background shell untouched: %+v", o)
 	}
+	// A failed explicit replacement must neither overwrite nor revoke the
+	// previously verified pin. Only a live observation can authorize a write.
+	if err := l.s.presenterCommand([]string{"pin", l.id, "herdr", filepath.Join(l.dir, "offline.sock"), "w2:p2"}, io.Discard); err == nil {
+		t.Fatal("pinned unreachable replacement")
+	}
+	if kept := l.act(t, "inspect"); kept.Target != pane || kept.Focused == nil || *kept.Focused {
+		t.Fatalf("failed replacement altered the verified pin: %+v", kept)
+	}
 	portable, err := os.ReadFile(l.s.path)
 	if err != nil || bytes.Contains(portable, []byte(endpoint)) || bytes.Contains(portable, []byte(pane)) {
 		t.Fatal("presenter leaked into portable map", err)
@@ -219,7 +227,7 @@ func TestPresenterLiveHerdr(t *testing.T) {
 			saveApproval := func(a binding) {
 				t.Helper()
 				b[target.id] = a
-				if err := save(l.s.bindingsPath(), b); err != nil {
+				if err := savePrivate(l.s.bindingsPath(), b); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -249,6 +257,22 @@ func TestPresenterLiveHerdr(t *testing.T) {
 				t.Fatalf("stale pin moved focus: %+v", o)
 			}
 		})
+	}
+	// A pane number and the correct peer are still insufficient if the
+	// persisted independent terminal identity is no longer the one observed.
+	var stale presenterPin
+	if err := readJSON(l.s.presenterPath(l.id), &stale, true); err != nil {
+		t.Fatal(err)
+	}
+	stale.Terminal += "0"
+	if err := savePrivate(l.s.presenterPath(l.id), stale); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.s.presenterCommand([]string{"focus", l.id}, io.Discard); err == nil || !strings.Contains(err.Error(), "terminal identity changed") {
+		t.Fatalf("stale terminal accepted: %v", err)
+	}
+	if o := l.act(t, "pin", "herdr", endpoint, pane); o.Focused == nil || *o.Focused {
+		t.Fatal("stale terminal pin changed focus")
 	}
 	run(t, l.s, "rename", l.id, "renamed")
 	l.act(t, "focus")
@@ -336,5 +360,14 @@ func TestPresenterLiveRex(t *testing.T) {
 	cli(&newSession, "new", "--cwd", l.dir, "--json")
 	if err := l.s.presenterCommand([]string{"pin", l.id, "rex", socket, newSession.Session, block}, io.Discard); err == nil {
 		t.Fatal("accepted block in wrong session")
+	}
+	l.act(t, "pin", "rex", socket, session, block)
+	cli(nil, "api", "call", "session.detach_block", `{"session_id":"`+session+`","block_id":"`+block+`"}`)
+	var observed bytes.Buffer
+	if err := l.s.presenterCommand([]string{"inspect", l.id}, &observed); err == nil || !strings.Contains(observed.String(), `"verified":false`) {
+		t.Fatalf("detached block still reported as placed: %s, %v", &observed, err)
+	}
+	if err := l.s.presenterCommand([]string{"focus", l.id}, io.Discard); err == nil || focused() != split.Blocks[0] {
+		t.Fatal("detached Rex block retained focus authority")
 	}
 }

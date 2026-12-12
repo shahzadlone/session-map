@@ -10,52 +10,6 @@ import (
 	"testing"
 )
 
-func TestParseCommand(t *testing.T) {
-	tests := []struct {
-		args       []string
-		path, verb string
-		rest       []string
-	}{
-		{nil, "", "tui", nil},
-		{[]string{"--"}, "", "tui", []string{}},
-		{[]string{"-map", "--help"}, "--help", "tui", []string{}},
-		{[]string{"--map", "--", "list", "--json"}, "--", "list", []string{"--json"}},
-		{[]string{"--map=", "init"}, "", "init", []string{}},
-		{[]string{"--map=x", "-map= \t~/a==* $PWD\n", "open", " --help "}, " \t~/a==* $PWD\n", "open", []string{" --help "}},
-		{[]string{"--", "-h"}, "", "-h", []string{}},
-		{[]string{"--", "--map=value"}, "", "--map=value", []string{}},
-		{[]string{"list", "-map", "not-global"}, "", "list", []string{"-map", "not-global"}},
-		{[]string{"help", "--map=x"}, "", "help", []string{"--map=x"}},
-		{[]string{"--", "--help", "x"}, "", "--help", []string{"x"}},
-		{[]string{""}, "", "", []string{}},
-	}
-	for _, tt := range tests {
-		t.Run(fmt.Sprintf("%q", tt.args), func(t *testing.T) {
-			path, verb, rest, err := ParseCommand(tt.args)
-			if err != nil || path != tt.path || verb != tt.verb || !reflect.DeepEqual(rest, tt.rest) {
-				t.Fatalf("got (%q, %q, %#v, %v); want (%q, %q, %#v, nil)", path, verb, rest, err, tt.path, tt.verb, tt.rest)
-			}
-		})
-	}
-	for _, argv := range [][]string{{"help"}, {"-h"}, {"-help"}, {"--help"}, {"-h=false"}, {"--help", "list"}, {"--map", "a", "help"}, {"--", "help"}, {"--", "--help"}} {
-		if _, _, _, err := ParseCommand(argv); err != flag.ErrHelp {
-			t.Errorf("ParseCommand(%q): got %v, want flag.ErrHelp", argv, err)
-		}
-	}
-	for _, tt := range []struct {
-		argv []string
-		msg  string
-	}{
-		{[]string{"--map"}, "flag needs an argument: -map"},
-		{[]string{"---map"}, "bad flag syntax: ---map"},
-		{[]string{"--maps=x"}, "flag provided but not defined: -maps"},
-	} {
-		if _, _, _, err := ParseCommand(tt.argv); err == nil || err.Error() != tt.msg {
-			t.Errorf("ParseCommand(%q): got %v, want %q", tt.argv, err, tt.msg)
-		}
-	}
-}
-
 // The supported flag surface matches ContinueOnError with discarded usage,
 // including residual argv and partial variable updates on failure.
 type options interface {
@@ -70,12 +24,12 @@ type options interface {
 }
 
 type snapshot struct {
-	path, other      string
-	apply, clear     bool
-	err              string
-	help             bool
-	n                int
-	args, indexed    []string
+	path, other   string
+	apply, clear  bool
+	err           string
+	help          bool
+	n             int
+	args, indexed []string
 }
 
 func observe(f options, argv []string) snapshot {

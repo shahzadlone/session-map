@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
+
+	"github.com/shahzadlone/session-map/internal/nativepresenter"
 )
 
 const presenterUsage = `presenter pin ENTRY herdr /ABS/SOCKET PANE | pin ENTRY rex /ABS/SOCKET SESSION BLOCK | inspect ENTRY | focus ENTRY | unpin ENTRY`
@@ -40,33 +40,9 @@ type presenterObservation struct {
 	ObservedAt string `json:"observed_at"`
 }
 
-var herdrPaneID = regexp.MustCompile(`^w[1-9][0-9]*:p[1-9][0-9]*$`)
-var presenterUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-
-func rexID(id, kind string) bool {
-	uuid, ok := strings.CutPrefix(id, kind+":")
-	return ok && presenterUUID.MatchString(uuid)
-}
-
-func (p presenterPin) validTarget() bool {
-	if !filepath.IsAbs(p.Socket) || strings.IndexByte(p.Socket, 0) >= 0 {
-		return false
-	}
-	switch p.Provider {
-	case "herdr":
-		return p.Session == "" && herdrPaneID.MatchString(p.Target)
-	case "rex":
-		return rexID(p.Session, "session") && rexID(p.Target, "block")
-	}
-	return false
-}
-
 // Hash the actual private launch authority, not just the entry kind. Even an
 // unbound manual pin records the hash of the empty binding, not a wildcard.
 func (s store) presenterBindingDigest(e entry) (string, error) {
-	if e.Kind != "local" && e.Kind != "container" {
-		return "", nil
-	}
 	b, err := s.bindings()
 	if err != nil {
 		return "", err
@@ -85,110 +61,110 @@ func (s store) presenterPath(id string) string {
 // clearPresenterPin is called with the map edit lock held. Removal is local
 // only; unpinning never closes a pane or needs a running presenter.
 func (s store) clearPresenterPin(id string) error {
-	if !opaque.MatchString(id) {
+	if !validEntryID(id) {
 		return errors.New("invalid entry ID")
 	}
-	err := s.checkPrivate(false)
-	if err == nil {
-		err = os.Remove(s.presenterPath(id))
-	}
+	err := removePrivate(s.presenterPath(id))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	return err
 }
 
+type presenterTransaction struct {
+	store
+	entry   entry
+	id, cmd string
+	pin     presenterPin
+	digest  string
+	obs     presenterObservation
+	liveErr error
+	out     io.Writer
+}
+
 func (s store) presenterCommand(args []string, out io.Writer) error {
-	bad := func() error { return errors.New(presenterUsage) }
-	if len(args) < 2 || !opaque.MatchString(args[1]) {
-		return bad()
-	}
-	op, id := args[0], args[1]
-	var p presenterPin
-	switch op {
-	case "pin":
-		switch {
-		case len(args) == 5 && args[2] == "herdr":
-			p.Provider, p.Socket, p.Target = args[2], args[3], args[4]
-		case len(args) == 6 && args[2] == "rex":
-			p.Provider, p.Socket, p.Session, p.Target = args[2], args[3], args[4], args[5]
-		default:
-			return bad()
-		}
-		if !p.validTarget() {
-			return errors.New("presenter pin requires an absolute local socket and full native IDs, not labels or indexes")
-		}
-	case "inspect", "focus", "unpin":
-		if len(args) != 2 {
-			return bad()
-		}
-	default:
-		return bad()
+	var argv [6]string
+	copy(argv[:], args)
+	mode := nativepresenter.Request(len(args), validEntryID(argv[1]), argv)
+	x := presenterTransaction{store: s, id: argv[1], cmd: argv[0], out: out}
+	switch mode {
+	case nativepresenter.BadUsage:
+		return errors.New(presenterUsage)
+	case nativepresenter.BadTarget:
+		return errors.New("presenter pin requires an absolute local socket and full native IDs, not labels or indexes")
+	case nativepresenter.PinHerdr:
+		x.pin.Provider, x.pin.Socket, x.pin.Target = argv[2], argv[3], argv[4]
+	case nativepresenter.PinRex:
+		x.pin.Provider, x.pin.Socket, x.pin.Session, x.pin.Target = argv[2], argv[3], argv[4], argv[5]
 	}
 	return s.locked(func() error {
 		t, err := s.load()
 		if err != nil {
 			return err
 		}
-		i := t.index(id)
-		if i < 0 || t.Entries[i].Kind == "group" {
-			return errors.New("presenter requires an existing map leaf")
+		if i := t.index(x.id); i >= 0 {
+			x.entry = t.Entries[i]
 		}
-		if op == "unpin" {
-			return s.clearPresenterPin(id)
+		return nativepresenter.Present(mode, x.entry.Kind, x.effect)
+	})
+}
+
+// Only Vive selects the next effect. In particular, backend errors are facts
+// that may authorize reporting an unverified inspection, never saving a pin.
+func (x *presenterTransaction) effect(op nativepresenter.Operation, arg uint64) (uint64, error) {
+	p := &x.pin
+	switch op {
+	case nativepresenter.Refuse:
+		switch arg {
+		case 1:
+			return 0, errors.New("presenter requires an existing map leaf")
+		case 2:
+			return 0, errors.New("invalid or changed presenter binding; pin the intended target again")
+		case 3:
+			x.liveErr = errors.New("machine binding changed; pin the intended target again")
 		}
-		e := t.Entries[i]
-		if op == "pin" {
-			p.Kind, p.Bay = e.Kind, e.Bay
-		} else {
-			err = s.checkPrivate(false)
-			if err == nil {
-				err = readJSON(s.presenterPath(id), &p, true)
-			}
-			if errors.Is(err, os.ErrNotExist) {
-				return errors.New("no presenter pinned for this entry")
-			}
-			if err != nil {
-				return err
-			}
-			if !p.validTarget() || p.Instance == "" || (p.Provider == "herdr" && p.Terminal == "") || p.Kind != e.Kind || p.Bay != e.Bay {
-				return errors.New("invalid or changed presenter binding; pin the intended target again")
-			}
+		return 0, fmt.Errorf("%s presenter %s: %w", p.Provider, x.cmd, x.liveErr)
+	case nativepresenter.Remove:
+		return 1, x.clearPresenterPin(x.id)
+	case nativepresenter.LoadPin:
+		err := readJSON(x.presenterPath(x.id), p, true)
+		if errors.Is(err, os.ErrNotExist) {
+			err = errors.New("no presenter pinned for this entry")
 		}
-		o := presenterObservation{Provider: p.Provider, Session: p.Session, Target: p.Target, Activity: "unknown", Source: "unverified"}
-		digest, err := s.presenterBindingDigest(e)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		if op != "pin" && p.BindingDigest != digest {
-			err = errors.New("machine binding changed; pin the intended target again")
-		} else {
-			p.BindingDigest = digest
-			switch p.Provider {
-			case "herdr":
-				err = p.herdrObserve(&o, op == "focus")
-			case "rex":
-				err = p.rexObserve(&o, op == "focus")
-			}
+		return nativepresenter.SavedBackend(p.Provider, p.Socket, p.Session, p.Target, p.Instance, p.Terminal, p.Kind, p.Bay, x.entry.Kind, x.entry.Bay), nil
+	case nativepresenter.HashBinding:
+		var err error
+		x.digest, err = x.presenterBindingDigest(x.entry)
+		return 1, err
+	case nativepresenter.CompareBinding:
+		if nativepresenter.SameBinding(p.BindingDigest, x.digest) {
+			return 1, nil
+		}
+		return 0, nil
+	case nativepresenter.HerdrCall:
+		x.liveErr = p.herdrObserve(&x.obs, arg != 0)
+	case nativepresenter.RexCall:
+		x.liveErr = p.rexObserve(arg != 0)
+	case nativepresenter.SavePin:
+		p.Kind, p.Bay, p.BindingDigest = x.entry.Kind, x.entry.Bay, x.digest
+		return 1, savePrivate(x.presenterPath(x.id), p)
+	case nativepresenter.Report:
+		o := &x.obs
+		o.Source = [...]string{"unverified", "herdr.pane", "rex.session.describe_block"}[arg]
+		o.Provider, o.Session, o.Target, o.Verified = p.Provider, p.Session, p.Target, arg != 0
+		if o.Activity == "" {
+			o.Activity = "unknown"
 		}
 		o.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		if err != nil {
-			if op == "inspect" {
-				if e := json.NewEncoder(out).Encode(o); e != nil {
-					return e
-				}
-			}
-			return fmt.Errorf("%s presenter %s: %w", p.Provider, op, err)
-		}
-		o.Verified = true
-		if op == "pin" {
-			if err := s.checkPrivate(true); err != nil {
-				return err
-			}
-			if err := save(s.presenterPath(id), p); err != nil {
-				return err
-			}
-		}
-		return json.NewEncoder(out).Encode(o)
-	})
+		return 1, json.NewEncoder(x.out).Encode(o)
+	default:
+		return 0, errors.New("unknown presenter effect")
+	}
+	if x.liveErr != nil {
+		return 0, nil
+	}
+	return 1, nil
 }

@@ -1,37 +1,42 @@
 package sessionmap
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os/exec"
 	"time"
+
+	"github.com/shahzadlone/session-map/internal/nativepresenter"
 )
 
-// A single Rex control connection spans verify and focus. Two CLI calls would
-// let a restarted server at the same endpoint slip in between. Pass all data
-// via --args; no map or user-provided text becomes Lua or shell source.
+// The script holds one connection across observation and focus. A permit
+// echoes the exact evidence checked by Vive, so stray CLI output cannot
+// substitute an observation. EOF is never a permit. IDs are data, not Lua.
 const rexPresenterScript = `
-local a = rex.args
-assert(rex.session_id == a.session and rex.block_id == a.block, "target changed")
+local target = {session_id=rex.args.session, block_id=rex.args.block}
 local status = assert(rex.call("server.status"))
-assert(status.instance_id and status.instance_id ~= "", "missing server identity")
-assert(a.instance == "" or status.instance_id == a.instance, "server instance changed")
-local target = {session_id=a.session, block_id=a.block}
 local block = assert(rex.call("session.describe_block", target)).block
-assert(block.block_id == a.block and block.placement == "placed", "block unavailable")
-if a.focus then assert(rex.call("session.focus_block", target)) end
-return {instance=status.instance_id}`
+local evidence = rex.json.encode({session=rex.session_id, selected=rex.block_id,
+  instance=status.instance_id, described=block.block_id, placement=block.placement})
+io.write(evidence, "\n")
+io.flush()
+local permit = io.read("*l")
+if permit == "focus " .. evidence then
+  assert(rex.call("session.focus_block", target))
+else
+  assert(permit == "inspect " .. evidence)
+end`
 
-func (p *presenterPin) rexObserve(o *presenterObservation, focus bool) error {
+func (p *presenterPin) rexObserve(focus bool) error {
 	args, err := json.Marshal(struct {
-		Session  string `json:"session"`
-		Block    string `json:"block"`
-		Instance string `json:"instance"`
-		Focus    bool   `json:"focus"`
-	}{p.Session, p.Target, p.Instance, focus})
+		Session string `json:"session"`
+		Block   string `json:"block"`
+	}{p.Session, p.Target})
 	if err != nil {
 		return err
 	}
@@ -40,22 +45,58 @@ func (p *presenterPin) rexObserve(o *presenterObservation, focus bool) error {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "rex", "--autostart=false", "--timeout", "3s", "-S", endpoint.String(), "do", "-s", p.Session, "-b", p.Target, "-e", rexPresenterScript, "--args", string(args))
 	cmd.WaitDelay = time.Second
-	data, err := cmd.Output()
+	in, err := cmd.StdinPipe()
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		// Don't print backend diagnostics: block labels/config are private
-		// and could contain arbitrary terminal control characters.
+		return err
+	}
+	defer in.Close()
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("exact block unavailable or server identity unverified: %w", err)
 	}
-	var reply struct {
-		Instance string `json:"instance"`
+
+	// A descendant that inherited stdout must not keep the observation read
+	// blocked after CommandContext terminates the client.
+	stopClose := context.AfterFunc(ctx, func() { out.Close(); in.Close() })
+	defer stopClose()
+
+	// Valid evidence is a few hundred ASCII bytes: full fixed-width IDs and
+	// the literal placement. Reject oversize or unterminated lines, without
+	// collecting arbitrary client output or printing private diagnostics.
+	line, readErr := bufio.NewReader(out).ReadSlice('\n')
+	var reply struct{ Session, Selected, Instance, Described, Placement string }
+	permit := ""
+	if readErr == nil && json.Unmarshal(line, &reply) == nil {
+		switch nativepresenter.RexPermit(p.Session, p.Target, p.Instance, reply.Session, reply.Selected, reply.Instance, reply.Described, reply.Placement, focus) {
+		case nativepresenter.RexInspect:
+			permit = "inspect "
+		case nativepresenter.RexFocus:
+			permit = "focus "
+		}
 	}
-	if err := json.Unmarshal(data, &reply); err != nil || !presenterUUID.MatchString(reply.Instance) || (p.Instance != "" && reply.Instance != p.Instance) {
-		return errors.New("unverified Rex server identity")
+	if permit != "" {
+		if _, err = io.WriteString(in, permit); err == nil {
+			_, err = in.Write(line)
+		}
+	}
+	// Release both pipes on refusal as well; Rex must exit before we report
+	// a successful inspection, record an instance, or acknowledge focus.
+	in.Close()
+	out.Close()
+	waitErr := cmd.Wait()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if waitErr != nil {
+		return fmt.Errorf("exact block unavailable or server identity unverified: %w", waitErr)
+	}
+	if permit == "" || err != nil {
+		return errors.New("exact block unavailable or server identity unverified")
 	}
 	p.Instance = reply.Instance
-	o.Source = "rex.session.describe_block"
 	return nil
 }

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/shahzadlone/session-map/internal/nativecontainer"
 )
 
 type podmanFixture struct {
@@ -67,10 +69,13 @@ func (f *podmanFixture) observe(t *testing.T) (containerApproval, containerRevie
 	if err := f.info.check(); err != nil {
 		return containerApproval{}, containerReview{}, err
 	}
-	if err := f.c.check(); err != nil {
+	action, err := f.c.check(f.c.ID)
+	if err != nil {
 		return containerApproval{}, containerReview{}, err
 	}
-	return verifyContainer(podmanClient{}, f.info, &f.c, f.vol)
+	x := containerRun{info: f.info, c: &f.c, v: &f.vol, action: action}
+	err = nativecontainer.VerifyStorage(&x)
+	return x.approval, x.review, err
 }
 
 func TestContainerRefusesUnverifiedEvidence(t *testing.T) {
@@ -87,6 +92,31 @@ func TestContainerRefusesUnverifiedEvidence(t *testing.T) {
 		{"privileged", func(f *podmanFixture) { *f.c.HostConfig.Privileged = true }},
 		{"shared pid namespace", func(f *podmanFixture) { f.c.HostConfig.PidMode = "host" }},
 		{"auto remove", func(f *podmanFixture) { *f.c.HostConfig.AutoRemove = true }},
+		{"prefix of actual volume destination", func(f *podmanFixture) { f.c.HostConfig.Binds = []string{"work:/worker"} }},
+		{"reserved volume ancestor", func(f *podmanFixture) {
+			f.c.Mounts[0].Destination, f.c.HostConfig.Binds[0] = "/var", "work:/var"
+			f.oci.Mounts[0].Destination = "/var"
+		}},
+		{"trailing slash in volume destination", func(f *podmanFixture) {
+			f.c.Mounts[0].Destination, f.c.HostConfig.Binds[0] = "/work/", "work:/work/"
+			f.oci.Mounts[0].Destination = "/work/"
+		}},
+		{"running flag contradicts exited", func(f *podmanFixture) { *f.c.State.Running = true }},
+		{"effective argv boundaries changed", func(f *podmanFixture) {
+			f.oci.Process.Args = []string{f.c.Path, "one", "argument"}
+		}},
+		{"missing mount namespace", func(f *podmanFixture) {
+			f.oci.Linux.Namespaces = slices.Delete(f.oci.Linux.Namespaces, 3, 4)
+		}},
+		{"duplicate extension namespace", func(f *podmanFixture) {
+			f.oci.Linux.Namespaces = append(f.oci.Linux.Namespaces, struct{ Type, Path string }{Type: "extension"}, struct{ Type, Path string }{Type: "extension"})
+		}},
+		{"shared volume propagation", func(f *podmanFixture) {
+			f.oci.Mounts[0].Options = []string{"rw", "rslave"}
+		}},
+		{"system mount hides an earlier child", func(f *podmanFixture) {
+			f.oci.Mounts = append(f.oci.Mounts, ociMount{Type: "devpts", Source: "devpts", Destination: "/dev/pts", Options: []string{"newinstance"}}, ociMount{Type: "tmpfs", Source: "tmpfs", Destination: "/dev"})
+		}},
 		{"unconfined", func(f *podmanFixture) {
 			f.c.HostConfig.SecurityOpt = append(f.c.HostConfig.SecurityOpt, "seccomp=unconfined")
 		}},
@@ -123,14 +153,14 @@ func TestContainerPinsStorageNotRuntimePhase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(r.launchArgs(), []string{"container", "start", "--attach", "--interactive", f.c.ID}) {
-		t.Fatal(r.launchArgs())
+	if r.Action != startPrimary {
+		t.Fatal("stopped container review", r.Action)
 	}
 	f.c.State.Status = "running"
 	*f.c.State.Running = true
 	slices.Reverse(f.oci.Mounts)
 	b, r, err := f.observe(t)
-	if err != nil || b != a || !slices.Equal(r.launchArgs(), []string{"container", "attach", f.c.ID}) {
+	if err != nil || b != a || r.Action != attachPrimary {
 		t.Fatal("running attaches to same persistent identity", r, err)
 	}
 	if err = os.Rename(f.vol.Mountpoint, f.vol.Mountpoint+"-old"); err != nil {
@@ -161,6 +191,84 @@ func TestContainerPinsStorageNotRuntimePhase(t *testing.T) {
 	if _, _, err = f.observe(t); err == nil {
 		t.Fatal("missing container layer accepted")
 	}
+}
+
+func TestContainerGeneratedMountRequiresRegularFile(t *testing.T) {
+	f := newPodmanFixture(t)
+	runDir := filepath.Join(f.info.Store.RunRoot, "vfs-containers", f.c.ID, "userdata")
+	if err := os.MkdirAll(runDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(runDir, "hosts")
+	if err := os.WriteFile(source, []byte("127.0.0.1 localhost\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.oci.Mounts = append(f.oci.Mounts, ociMount{Type: "bind", Source: source, Destination: "/etc/hosts", Options: []string{"ro"}})
+	if _, _, err := f.observe(t); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(source); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.observe(t); err == nil {
+		t.Fatal("directory substituted for a generated file")
+	}
+}
+
+func TestContainerOverlayRequiresPinnedImageStorage(t *testing.T) {
+	f := newPodmanFixture(t)
+	f.c.Driver, f.c.GraphDriver.Name = "overlay", "overlay"
+	f.c.StaticDir = filepath.Join(f.dir, "overlay-containers", f.c.ID, "userdata")
+	f.c.OCIConfigPath = filepath.Join(f.c.StaticDir, "config.json")
+	parent := filepath.Join(f.dir, "overlay", strings.Repeat("c", 64))
+	f.oci.Root.Path = filepath.Join(parent, "merged")
+	upper, lower := filepath.Join(parent, "diff"), filepath.Join(f.dir, "overlay", "image", "diff")
+	for _, d := range []string{f.c.StaticDir, upper, lower} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.c.GraphDriver.Data = map[string]string{"UpperDir": upper, "LowerDir": lower}
+	first, _, err := f.observe(t)
+	if err != nil || first.LayerDir.Path != upper {
+		t.Fatal("overlay approval", err)
+	}
+	if err := os.Rename(lower, lower+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(lower, 0700); err != nil {
+		t.Fatal(err)
+	}
+	next, _, err := f.observe(t)
+	if err != nil || first.Identity == next.Identity {
+		t.Fatal("replacement lower layer must change approval", err)
+	}
+	outside := filepath.Join(f.dir, "overlay-backup")
+	if err := os.Mkdir(outside, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f.c.GraphDriver.Data["LowerDir"] = outside
+	if _, _, err := f.observe(t); err == nil {
+		t.Fatal("overlay prefix sibling accepted as underlying storage")
+	}
+}
+
+// Inspect through the real CLI adapter, but capture the final exec boundary
+// so the two primary-process commands can be exercised in the test process.
+type captureContainerExec struct {
+	containerRun
+	launch []string
+}
+
+func (x *captureContainerExec) Effect(op nativecontainer.Operation, arg uint64) (uint64, error) {
+	if op == nativecontainer.Podman && (arg == nativecontainer.Start || arg == nativecontainer.Attach) {
+		x.launch = slices.Clone(x.argv)
+		return 1, nil
+	}
+	return x.containerRun.Effect(op, arg)
 }
 
 func TestContainerMachineApproval(t *testing.T) {
@@ -197,6 +305,44 @@ case "$1:$2" in info:--format|volume:inspect|container:inspect) cat "$dir/$1";; 
 	if r := run(t, s, "container", "inspect", id); !strings.Contains(r, "start existing primary process") {
 		t.Fatal(r)
 	}
+	bindings, err := s.bindings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval := bindings[id].Container
+	checkExec := func(want ...string) {
+		t.Helper()
+		x := captureContainerExec{containerRun: containerRun{previous: approval}}
+		if err := containerResult(nativecontainer.Open(&x, "container", os.Geteuid())); err != nil {
+			t.Fatal(err)
+		}
+		want = append([]string{"--remote=false", "--default-mounts-file=/dev/null", "--hooks-dir=" + approval.Client.Hooks}, want...)
+		if !slices.Equal(x.launch, want) {
+			t.Fatalf("reviewed Podman exec: got %q; want %q", x.launch, want)
+		}
+	}
+	checkExec("container", "start", "--attach", "--interactive", f.c.ID)
+	f.c.State.Status, *f.c.State.Running = "running", true
+	fixtureJSON(t, filepath.Join(f.dir, "container"), []podmanContainer{f.c})
+	checkExec("container", "attach", f.c.ID)
+	refuseExec := func(reason string) {
+		t.Helper()
+		x := captureContainerExec{containerRun: containerRun{previous: approval}}
+		err := containerResult(nativecontainer.Open(&x, "container", os.Geteuid()))
+		if err == nil || !strings.Contains(err.Error(), reason) || x.launch != nil {
+			t.Fatalf("unexpected reviewed open: argv=%q, err=%v", x.launch, err)
+		}
+	}
+	fixtureJSON(t, filepath.Join(f.dir, "container"), []podmanContainer{f.c, f.c})
+	refuseExec("exact container ID")
+	wrong := f.c
+	wrong.ID = strings.Repeat("d", 64)
+	fixtureJSON(t, filepath.Join(f.dir, "container"), []podmanContainer{wrong})
+	refuseExec("exact container ID")
+	fixtureJSON(t, filepath.Join(f.dir, "container"), []podmanContainer{f.c})
+	fixtureJSON(t, filepath.Join(f.dir, "volume"), []podmanVolume{})
+	refuseExec("volume missing or ambiguous")
+	fixtureJSON(t, filepath.Join(f.dir, "volume"), []podmanVolume{f.vol})
 	data, err := os.ReadFile(s.path)
 	if err != nil || strings.Contains(string(data), f.dir) || strings.Contains(string(data), f.c.ID) {
 		t.Fatal("container approval leaked into portable map", err)

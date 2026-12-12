@@ -14,7 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/shahzadlone/session-map/internal/viveplan"
+	"github.com/shahzadlone/session-map/internal/nativebay"
 )
 
 func validBindingText(cwd string, argv []string) bool {
@@ -42,50 +42,82 @@ func bayPath() (string, error) {
 	}
 	return p, nil
 }
-func (s store) launch(e entry, b map[string]binding) error {
-	switch e.Kind {
-	case "bay":
-		plan := s.planEntry(e, b[e.ID])
-		if plan.code != viveplan.AttachBay && plan.code != viveplan.ResumeBay {
-			return fmt.Errorf("%s: %s", plan.Action, plan.Reason)
+func (s store) launch(e entry, bindings map[string]binding) error {
+	_, err := s.route(e, bindings[e.ID], true)
+	return err
+}
+
+// The workflow holds the lease until exec replaces this process, or releases
+// it if any later effect fails. No Go branch chooses which command to launch.
+func (s store) route(e entry, b binding, opening bool) (nativebay.Description, error) {
+	var lease *os.File
+	defer func() {
+		if lease != nil {
+			lease.Close()
 		}
-		p, err := bayPath()
-		if err != nil {
-			return err
-		}
-		return syscall.Exec(p, []string{p, "open", "--id", e.Bay}, os.Environ())
-	case "container":
-		return errors.New("inspect the container and use container open --reviewed, or review in the picker")
-	case "local":
-		v := b[e.ID]
-		if !v.local() {
-			return fmt.Errorf("no machine-local binding for %q", e.Name)
-		}
-		if v.ThreadID != "" {
-			if err := checkThreadBinding(v); err != nil {
-				return err
+	}()
+	return nativebay.Route(opening, e.Kind, b.local(), b.Container != nil, b.ThreadID != "", e.Digest != "",
+		func(op nativebay.Operation, arg uint64) (uint64, error) {
+			switch op {
+			case nativebay.Registry:
+				phases, err := bayPhases()
+				if err != nil {
+					return 0, nil // unknown, not absent
+				}
+				if _, ok := phases[e.Bay]; ok {
+					return 2, nil
+				}
+				return 1, nil
+			case nativebay.ProbeProject:
+				var obs struct {
+					Version                       int
+					ID, Decision, Reason, Runtime string
+				}
+				if err := bayJSON(&obs, "plan", "--json", e.Bay); err != nil {
+					return nativebay.InvalidProject, nil
+				}
+				return nativebay.Project(obs.Version, e.Bay, obs.ID, obs.Runtime, obs.Decision, obs.Reason), nil
+			case nativebay.RecipeMatches:
+				if b.Recipe.matches(e) {
+					return 1, nil
+				}
+				return 0, nil
+			case nativebay.CheckThread:
+				return 1, checkThreadBinding(b)
+			case nativebay.LeaseThread:
+				var err error
+				lease, err = s.threadLease(b.ThreadID)
+				return 1, err
+			case nativebay.EnterDirectory:
+				return 1, os.Chdir(b.Dir)
+			case nativebay.ExecLocal:
+				fmt.Fprintf(os.Stderr, "LOCAL UNCONFINED: %q in %q\n", b.Argv[0], b.Dir)
+				env := os.Environ()
+				for i, s := range env {
+					if strings.HasPrefix(s, "PWD=") {
+						env[i] = "PWD=" + b.Dir
+						break
+					}
+				}
+				return 1, syscall.Exec(b.Argv[0], b.Argv, env)
+			case nativebay.ExecBay:
+				p, err := bayPath()
+				if err != nil {
+					return 0, err
+				}
+				return 1, syscall.Exec(p, []string{p, "open", "--id", e.Bay}, os.Environ())
+			case nativebay.Deny:
+				switch arg {
+				case 0:
+					return 0, errors.New("groups cannot be launched")
+				case 1:
+					return 0, fmt.Errorf("no machine-local binding for %q", e.Name)
+				case 3:
+					return 0, errors.New("inspect the container and use container open --reviewed, or review in the picker")
+				}
 			}
-			lease, err := s.threadLease(v.ThreadID)
-			if err != nil {
-				return err
-			}
-			defer lease.Close()
-		}
-		if err := os.Chdir(v.Dir); err != nil {
-			return err
-		}
-		fmt.Fprintf(os.Stderr, "LOCAL UNCONFINED: %q in %q\n", v.Argv[0], v.Dir)
-		env := os.Environ()
-		for i, s := range env {
-			if strings.HasPrefix(s, "PWD=") {
-				env[i] = "PWD=" + v.Dir
-				break
-			}
-		}
-		return syscall.Exec(v.Argv[0], v.Argv, env)
-	default:
-		return errors.New("groups cannot be launched")
-	}
+			return 0, errors.New("invalid native route effect")
+		})
 }
 
 type cappedOutput struct{ buf bytes.Buffer }
@@ -126,11 +158,9 @@ func bayPhases() (map[string]string, error) {
 	}
 	phases := make(map[string]string, len(list))
 	for _, row := range list {
-		if !slug.MatchString(row.ID) || len(row.Phase) > 32 || !cleanName(row.Phase) {
-			return nil, errors.New("invalid Bay status fields")
-		}
-		if _, ok := phases[row.ID]; ok {
-			return nil, errors.New("duplicate Bay ID in status response")
+		_, duplicate := phases[row.ID]
+		if err := nativebay.PhaseRow(row.ID, len(row.Phase), cleanName(row.Phase), duplicate); err != nil {
+			return nil, err
 		}
 		phases[row.ID] = row.Phase
 	}

@@ -8,8 +8,9 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
-	"unicode/utf8"
 	"unsafe"
+
+	"github.com/shahzadlone/session-map/internal/nativepicker"
 )
 
 func ioctl(fd uintptr, req uintptr, p unsafe.Pointer) error {
@@ -26,127 +27,6 @@ func terminalSize(fd uintptr) (int, int, error) {
 	var sz screenSize
 	err := ioctl(fd, syscall.TIOCGWINSZ, unsafe.Pointer(&sz))
 	return int(sz.rows), int(sz.cols), err
-}
-
-// Decode complete keys, including split CSI/SS3 sequences. Bracketed paste
-// payloads are never interpreted as navigation, launch confirmation, or argv.
-type keys struct {
-	esc, text     string
-	paste         bool
-	pasteEnd      int
-	discard       bool
-	controlString bool
-	lastEsc       bool
-}
-
-func (d *keys) feed(c byte) string {
-	if d.paste {
-		const end = "\x1b[201~"
-		if c == end[d.pasteEnd] {
-			d.pasteEnd++
-			if d.pasteEnd == len(end) {
-				d.paste = false
-				d.pasteEnd = 0
-			}
-		} else {
-			d.pasteEnd = 0
-			if c == end[0] {
-				d.pasteEnd = 1
-			}
-		}
-		return ""
-	}
-	if d.controlString {
-		if c == 7 || d.lastEsc && c == '\\' {
-			d.controlString = false
-		}
-		d.lastEsc = c == 27
-		return ""
-	}
-	if d.discard {
-		if c >= 0x40 && c <= 0x7e {
-			d.discard = false
-		}
-		return ""
-	}
-	if d.esc != "" {
-		switch d.esc {
-		case "\x1b":
-			switch c {
-			case '[', 'O':
-				d.esc += string(c)
-			case ']', 'P', '^', '_':
-				d.esc = ""
-				d.controlString = true
-				d.lastEsc = false
-			default:
-				d.esc = ""
-			}
-			return ""
-		}
-		if c == 27 {
-			d.esc = "\x1b"
-			return ""
-		}
-		if c >= 0x40 && c <= 0x7e {
-			s := d.esc + string(c)
-			d.esc = ""
-			switch s {
-			case "\x1b[A", "\x1bOA":
-				return "up"
-			case "\x1b[B", "\x1bOB":
-				return "down"
-			case "\x1b[C", "\x1bOC":
-				return "right"
-			case "\x1b[D", "\x1bOD":
-				return "left"
-			case "\x1b[200~":
-				d.paste = true
-			}
-			return ""
-		}
-		if len(d.esc) >= 32 {
-			d.discard = true
-			d.esc = ""
-		} else {
-			d.esc += string(c)
-		}
-		return ""
-	}
-	if c < 128 {
-		d.text = ""
-		switch c {
-		case 3:
-			return "interrupt"
-		case 27:
-			d.esc = "\x1b"
-			return ""
-		case '\r', '\n':
-			return "enter"
-		case 8, 127:
-			return "backspace"
-		}
-		if c >= 32 {
-			return string(c)
-		}
-		return ""
-	}
-	d.text += string([]byte{c})
-	if utf8.FullRuneInString(d.text) {
-		s := d.text
-		d.text = ""
-		if utf8.ValidString(s) {
-			return s
-		}
-	}
-	return ""
-}
-func (d *keys) idle() string {
-	if d.esc == "\x1b" {
-		d.esc = ""
-		return "escape"
-	}
-	return ""
 }
 
 type pollFD struct {
@@ -199,7 +79,10 @@ func pick(v *view, in, out *os.File) (string, error) {
 	if _, err = out.WriteString("\x1b[?1049h\x1b[?25l\x1b[?2004h"); err != nil {
 		return "", err
 	}
-	d := keys{}
+	if v.initialize != nil {
+		v.model.SetMode(nativepicker.Welcome)
+	}
+	var d nativepicker.Decoder
 	dirty := true
 	for {
 		select {
@@ -215,13 +98,17 @@ func pick(v *view, in, out *os.File) (string, error) {
 		default:
 		}
 		if dirty {
-			if _, err = out.WriteString(v.frame(h, w)); err != nil {
+			frame, err := v.model.Render(h, w, v.color, v.notice)
+			if err != nil {
+				return "", err
+			}
+			if _, err = out.Write(frame); err != nil {
 				return "", err
 			}
 			dirty = false
 		}
 		ms := 150
-		if d.esc == "\x1b" {
+		if d.WaitingEscape() {
 			ms = 65
 		}
 		ready, err := pollInput(fd, ms)
@@ -231,7 +118,7 @@ func pick(v *view, in, out *os.File) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		var k string
+		c := nativepicker.Timeout
 		if ready {
 			var buf [1]byte
 			n, err := syscall.Read(int(fd), buf[:])
@@ -244,21 +131,23 @@ func pick(v *view, in, out *os.File) (string, error) {
 			if n == 0 {
 				return "", io.EOF
 			}
-			k = d.feed(buf[0])
-		} else {
-			k = d.idle()
+			c = int(buf[0])
 		}
-		if k == "" {
+		k, err := d.Push(c)
+		if err != nil {
+			return "", err
+		}
+		if k == 0 {
 			continue
 		}
 		if h < 5 || w < 24 {
-			if k == "interrupt" || k == "q" {
+			if k == nativepicker.Interrupt || k == 'q' {
 				return "", nil
 			}
 			continue
 		}
-		if id, done := v.key(k); done {
-			return id, nil
+		if id, done, err := v.key(k); done || err != nil {
+			return id, err
 		}
 		dirty = true
 	}

@@ -1,0 +1,11 @@
+places: word
+# The host may resolve machine paths only after parsing; the returned handle
+# grants only this invocation's named command effects. Offsets borrow argv.
+pub extern c noescape prepare ctx mapoff mapsize cmdoff cmdsize rest count -> handle = sm_cli_prepare value
+pub extern c noescape notice ctx action off size -> status = sm_cli_notice value
+
+# Call the linked Vive exports, preserving their checked bool/out contract.
+# These are the same workers used by the component APIs, not second copies.
+pub extern c noescape option schema arg:bytes remaining -> action consumed slot lo hi = vive_sm_argv_option(_, _, _, out:uint64_t*, out:uint64_t*, out:uint64_t*, out:uint64_t*, out:uint64_t*) nonzero
+pub extern c noescape command first:bytes remaining -> kind = vive_sm_argv_command(_, _, out:uint64_t*) nonzero
+pub extern c noescape run_command handle, name first:bytes count -> status = vive_sm_dispatch(_, _, _, _, out:uint64_t*) nonzero

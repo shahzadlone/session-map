@@ -1,15 +1,19 @@
 GO ?= go
+OUT ?= bin/session-map
 
 .PHONY: build check test generate-vive check-vive
 build:
-	mkdir -p bin
-	CGO_ENABLED=1 $(GO) build -trimpath -o bin/session-map ./cmd/session-map
+	@set -eu; mkdir -p "$(dir $(OUT))"; \
+	tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	CGO_ENABLED=1 $(GO) build -tags vivehost -trimpath -buildmode=c-archive -o "$$tmp/host.a" ./cmd/nativehost; \
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 -Iinternal/nativeentry -Iinternal/viveruntime \
+		native/entry/main.c "$$tmp/host.a" $(LDFLAGS) -pthread -o "$(OUT)"
 
 check:
 	$(GO) vet ./...
 
-test:
-	$(GO) test ./...
+test: build
+	SESSION_MAP_TEST_BINARY="$(abspath $(OUT))" $(GO) test ./...
 
 # Installation compiles the checked-in C. Only regeneration needs Vive.
 generate-vive:

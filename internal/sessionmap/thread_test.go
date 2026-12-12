@@ -1,6 +1,8 @@
 package sessionmap
 
 import (
+	"archive/tar"
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
@@ -12,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/shahzadlone/session-map/internal/nativethread"
 )
 
 const chosenThread = "3cd60040-577e-4f7d-b6f1-23bdce7a242b"
@@ -91,6 +95,69 @@ func TestThreadSelectOnlyApprovedHeaderAndCWD(t *testing.T) {
 	}
 	if err := checkThreadBinding(v); err == nil {
 		t.Fatal("accepted missing journal despite competitor in cwd")
+	}
+}
+
+func TestThreadSplitBlobReferences(t *testing.T) {
+	a, b := strings.Repeat("1", 64), strings.Repeat("b", 64)
+	ref := "blob:sha256:" + a
+	for split := 0; split <= len(ref); split++ {
+		// Split each byte of a reference at the first reader boundary; then
+		// place another real prefix inside a malformed reference's digest.
+		text := strings.Repeat("x", 128-split) + ref + "blob:sha256:fblob:sha256:" + b +
+			"blob:sha256:" + strings.Repeat("F", 64) + "blob:sha256:" + a[:63]
+		var inventory nativethread.Inventory
+		if err := threadBlobRefs(bufio.NewReaderSize(strings.NewReader(text), 128), &inventory); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := inventory.Missing(); err != nil || !slices.Equal(got, []string{a, b}) {
+			t.Fatalf("split %d: got %v, %v", split, got, err)
+		}
+	}
+}
+
+func TestThreadRefuseAmbiguousArchive(t *testing.T) {
+	type member struct{ name, body string }
+	manifest := member{"manifest.json", `{"version":1,"id":"` + chosenThread + `"}`}
+	journal := member{"session.jsonl", `{"type":"session","id":"` + chosenThread + `","cwd":"/old"}`}
+	for _, tc := range []struct {
+		name, why string
+		members   []member
+	}{
+		{"unapproved journal", "packed journal does not match", []member{manifest, {"session.jsonl", strings.Replace(journal.body, chosenThread, otherThread, 1)}}},
+		{"missing journal", "missing OMP pack session journal", []member{manifest}},
+		{"duplicate journal", "ambiguous OMP session journal", []member{journal, manifest, journal}},
+		{"duplicate manifest", "ambiguous or oversized OMP manifest", []member{manifest, journal, manifest}},
+		{"path traversal", "invalid OMP pack member name", []member{manifest, journal, {"artifacts/../elsewhere.jsonl", ""}}},
+		{"empty component", "invalid OMP pack member name", []member{manifest, journal, {"blobs//garbage", ""}}},
+		{"alternate slash", "invalid OMP pack member name", []member{manifest, journal, {`artifacts\elsewhere.jsonl`, ""}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := os.CreateTemp(t.TempDir(), "bad-pack-*.tar")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			w := tar.NewWriter(f)
+			for _, m := range tc.members {
+				if err := w.WriteHeader(&tar.Header{Name: m.name, Size: int64(len(m.body)), Mode: 0600}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := io.WriteString(w, m.body); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s := sandbox(t)
+			t.Setenv("SESSION_MAP_OMP", filepath.Join(t.TempDir(), "not-installed"))
+			args := []string{"unpack", "--accept-native-merge", chosenThread, f.Name(), t.TempDir()}
+			err = s.threadCommand("thread", args, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), tc.why) {
+				t.Fatalf("expected %q before OMP lookup, got %v", tc.why, err)
+			}
+		})
 	}
 }
 

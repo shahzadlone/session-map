@@ -8,7 +8,7 @@ Run `session-map` in an existing Herdr pane or a normal Linux terminal. The pick
 
 ## Install
 
-Linux and Go 1.24+; no third-party Go dependencies.
+Linux, Go 1.24+ with cgo enabled, and a C compiler. There are no third-party Go dependencies. The checked-in compiler output is built locally; normal builds and session launches do not need the Vive SDK.
 
 ```sh
 go install github.com/shahzadlone/session-map/cmd/session-map@latest
@@ -142,7 +142,7 @@ session-map open "$api"
 
 Listing, TUI startup and manual refresh call `bay list --json` only if the map includes Bay routes. One `bay doctor` inventory checks for missing registered disks. An absent ID with recipe metadata is `recipe-only (fresh)`; other absent IDs are `not enrolled`. Without an inventory the displayed phase is **only the registry's report**. Enter / `open` now requires the project's current `bay plan --json PROJECT` result to allow a cold open or attachment **before** handing off to `bay open --id PROJECT`. An unavailable or older Bay that cannot provide that evidence is refused. No failure falls back to local execution or a fresh clone. Set `SESSION_MAP_BAY=/absolute/path/to/bay` to override the executable resolved on your trusted host `PATH`.
 
-Run `make build check test`. The Linux PTY tests use disposable maps. The Bay contract tests cover list/plan/open without creating a VM. `make check-vive` recomputes the shipped policy with the pinned Vive toolchain. For the optional same-host drill, build the picker and run:
+Run `make build check test`. The Linux PTY tests use disposable maps. The Bay contract tests cover list/plan/open without creating a VM. `make check-vive` recomputes the shipped C sources with the pinned Vive toolchain and checks the routing decisions against Core Reference. For the optional same-host drill, build the picker and run:
 
 ```sh
 python3 tests/terminal-handoff.py ./bin/session-map "$(command -v omp)" "$(command -v herdr)" "$(command -v rex)"

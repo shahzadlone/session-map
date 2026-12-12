@@ -44,6 +44,8 @@ func TestForkMapKeepsOnlyRestoredRoutes(t *testing.T) {
 		`{"kind":"backup","projects":["else"]}`,
 		`{"kind":"backup","projects":["defra","defra"]}`,
 		`{"kind":"backup","projects":["defra","recovered-defra"]}`,
+		`{"kind":"backup","projects":["defra","elsewhere-1","recovered-elsewhere-1"]}`,
+		`{"kind":"backup","projects":["defra","` + strings.Repeat("x", 55) + `"]}`,
 		`{"kind":"backup","projects":["defra","../unsafe"]}`,
 	} {
 		if err := os.WriteFile(path, []byte(inv), 0600); err != nil {

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/shahzadlone/session-map/internal/nativepresenter"
 )
 
 // Herdr's wN:pN IDs are stable within a server, not across servers. Identify
@@ -55,16 +57,9 @@ func herdrInstance(conn *net.UnixConn) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// proc(5): field 2 is a parenthesized name which can itself contain ')'.
-	line := string(stat)
-	end := strings.LastIndexByte(line, ')')
-	fields := strings.Fields(line[end+1:])
-	if !presenterUUID.MatchString(bootID) || end < 0 || len(fields) <= 19 {
+	start, ok := nativepresenter.StartTime(bootID, stat)
+	if !ok {
 		return "", errors.New("cannot verify Herdr server process lifetime")
-	}
-	start, err := strconv.ParseUint(fields[19], 10, 64) // field 22: starttime
-	if err != nil {
-		return "", err
 	}
 	return fmt.Sprintf("%s:%d:%d", bootID, cred.Pid, start), nil
 }
@@ -92,7 +87,7 @@ func (p *presenterPin) herdrCall(method string) (herdrPane, error) {
 	if err != nil {
 		return pane, err
 	}
-	if p.Instance != "" && p.Instance != instance {
+	if !nativepresenter.SamePeer(p.Instance, instance) {
 		return pane, errors.New("server instance changed; pin the intended pane again")
 	}
 	if _, err = fmt.Fprintf(conn, "{\"id\":\"sm\",\"method\":%q,\"params\":{\"pane_id\":%q}}\n", method, p.Target); err != nil {
@@ -110,34 +105,30 @@ func (p *presenterPin) herdrCall(method string) (herdrPane, error) {
 		return pane, err
 	}
 	pane = reply.Result.Pane
-	if reply.ID != "sm" || reply.Error != nil || reply.Result.Type != "pane_info" || pane.PaneID != p.Target || !cleanName(pane.TerminalID) {
-		return pane, errors.New("exact pane not found or unverified response")
-	}
-	if p.Terminal != "" && p.Terminal != pane.TerminalID {
+	switch nativepresenter.PaneReply(reply.ID, reply.Result.Type, p.Target, pane.PaneID, p.Terminal, pane.TerminalID, reply.Error != nil, cleanName(pane.TerminalID)) {
+	case nativepresenter.PaneVerified:
+	case nativepresenter.PaneTerminalChanged:
 		return pane, errors.New("terminal identity changed; pin the intended pane again")
+	default:
+		return pane, errors.New("exact pane not found or unverified response")
 	}
 	p.Instance, p.Terminal = instance, pane.TerminalID
 	return pane, nil
 }
 
 func (p *presenterPin) herdrObserve(o *presenterObservation, focus bool) error {
-	pane, err := p.herdrCall("pane.get")
+	method := "pane.get"
+	if focus {
+		method = "pane.focus"
+	}
+	pane, err := p.herdrCall(method)
 	if err != nil {
 		return err
 	}
-	if focus {
-		pane, err = p.herdrCall("pane.focus")
-		if err != nil {
-			return err
-		}
-		if pane.Focused == nil || !*pane.Focused {
-			return errors.New("Herdr did not confirm focus")
-		}
+	activity, ok := nativepresenter.Activity(pane.Activity, focus, pane.Focused != nil && *pane.Focused)
+	if !ok {
+		return errors.New("Herdr did not confirm focus")
 	}
-	o.Source, o.Focused = "herdr.pane", pane.Focused
-	switch pane.Activity {
-	case "idle", "working", "blocked", "done":
-		o.Activity = pane.Activity
-	}
+	o.Focused, o.Activity = pane.Focused, activity
 	return nil
 }

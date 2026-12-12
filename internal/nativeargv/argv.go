@@ -144,28 +144,3 @@ func (f *FlagSet) Parse(args []string) error {
 	}
 	return nil
 }
-
-// ParseCommand separates the optional map path and verb before any path is
-// opened. Both global help flags and the standalone help verb return ErrHelp.
-func ParseCommand(args []string) (path, verb string, rest []string, err error) {
-	f := NewFlagSet("session-map")
-	f.StringVar(&path, "map", "", "portable map path")
-	if err = f.Parse(args); err != nil {
-		return "", "", nil, err
-	}
-	first := f.Arg(0)
-	var kind C.uint64_t
-	if !bool(C.vive_sm_argv_command(text(first), C.size_t(len(first)), C.uint64_t(f.NArg()), &kind)) {
-		return "", "", nil, errContract
-	}
-	switch kind {
-	case 0:
-		return path, "tui", f.args, nil
-	case 1:
-		return "", "", nil, flag.ErrHelp
-	case 2:
-		return path, first, f.args[1:], nil
-	default:
-		return "", "", nil, errContract
-	}
-}

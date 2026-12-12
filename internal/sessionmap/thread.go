@@ -9,10 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"slices"
-	"strings"
 	"syscall"
+
+	"github.com/shahzadlone/session-map/internal/nativethread"
 )
 
 const threadUsage = `session-map thread list SESSION_DIR
@@ -23,8 +22,6 @@ session-map thread unpack --accept-native-merge UUID ARCHIVE.tar NEW_CWD
 Bind is a LOCAL UNCONFINED launch approval. Unpack only imports data: native OMP
 can replace prefix copies of that UUID across its profile, or create a fork.
 Review its result, then bind explicitly. See docs/thread.md.`
-
-var threadUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type threadInfo struct {
 	ID    string `json:"id"`
@@ -63,7 +60,7 @@ func (f threadFields) text(key string) string {
 // message tree, look for prompts, or take cwd/argv from a transcript body.
 func readThreadHeader(path string) (threadInfo, error) {
 	var info threadInfo
-	if filepath.Ext(path) != ".jsonl" {
+	if !nativethread.Journal(path) {
 		return info, errors.New("expected an exact OMP .jsonl file, not an ID or prefix")
 	}
 	abs, err := filepath.Abs(path)
@@ -75,20 +72,24 @@ func readThreadHeader(path string) (threadInfo, error) {
 		return info, err
 	}
 	defer f.Close()
-	scan := bufio.NewScanner(f)
+	return decodeThreadHeader(f, abs)
+}
+
+func decodeThreadHeader(r io.Reader, path string) (threadInfo, error) {
+	var info threadInfo
+	scan := bufio.NewScanner(r)
 	for n := 0; n < 2 && scan.Scan(); n++ {
 		var row threadFields
 		if err := json.Unmarshal(scan.Bytes(), &row); err != nil {
 			break
 		}
-		kind := row.text("type")
-		if n == 0 && kind == "title" {
+		id, cwd := row.text("id"), row.text("cwd")
+		switch nativethread.Header(n, row.text("type"), id, cwd) {
+		case nativethread.HeaderTitle:
 			info.Title = row.text("title")
 			continue
-		}
-		id, cwd := row.text("id"), row.text("cwd")
-		if kind == "session" && threadUUID.MatchString(id) && filepath.IsAbs(cwd) {
-			info.ID, info.CWD, info.Path = id, cwd, abs
+		case nativethread.HeaderSession:
+			info.ID, info.CWD, info.Path = id, cwd, path
 			return info, nil
 		}
 		break
@@ -139,105 +140,113 @@ func threadOMP() (string, error) {
 }
 
 func checkThreadBinding(b binding) error {
-	if !b.local() || len(b.Argv) != 5 || !filepath.IsAbs(b.Argv[0]) || b.Argv[1] != "--cwd" || b.Argv[2] != b.Dir || b.Argv[3] != "--resume" || !filepath.IsAbs(b.Argv[4]) || !threadUUID.MatchString(b.ThreadID) {
-		return errors.New("invalid exact OMP resume authorization")
-	}
-	h, err := readThreadHeader(b.Argv[4])
-	if err != nil {
-		return err
-	}
-	if h.ID != b.ThreadID {
-		return errors.New("OMP journal now names a different conversation; refusing resume")
-	}
-	dir, err := threadCWD(b.Dir)
-	if err != nil || dir != b.Dir || h.CWD != dir {
-		return errors.New("OMP header cwd no longer matches the approved checkout; use thread pack and unpack to relocate it")
-	}
-	return nil
+	sel := threadSelection{prior: b}
+	return nativethread.Drive(nativethread.CheckApproval, sel.effect)
 }
 
 func (s store) threadCommand(cmd string, args []string, out io.Writer) error {
-	if cmd != "thread" || len(args) == 0 {
+	verb := nativethread.Request(cmd, args)
+	switch verb {
+	case nativethread.Help:
+		_, err := fmt.Fprintln(out, threadUsage)
+		return err
+	case nativethread.List:
+		sel := threadSelection{bucket: args[1], out: out}
+		return nativethread.Drive(verb, sel.effect)
+	case nativethread.Bind:
+		sel := threadSelection{store: s, id: args[1], cwd: args[2], path: args[3]}
+		return s.locked(func() error { return nativethread.Drive(verb, sel.effect) })
+	case nativethread.Pack:
+		return (&threadTransfer{store: s, source: args[1], archive: args[2], out: out}).run(verb)
+	case nativethread.Unpack:
+		return (&threadTransfer{store: s, expected: args[2], archive: args[3], checkout: args[4], out: out}).run(verb)
+	default:
 		return errors.New(threadUsage)
 	}
-	switch args[0] {
-	case "help", "--help":
-		if len(args) == 1 {
-			_, err := fmt.Fprintln(out, threadUsage)
-			return err
-		}
-	case "list":
-		if len(args) == 2 {
-			dirs, err := os.ReadDir(args[1])
-			if err != nil {
-				return err
-			}
-			items := []threadInfo{}
-			for _, d := range dirs {
-				if !d.Type().IsRegular() || !strings.HasSuffix(d.Name(), ".jsonl") {
-					continue
-				}
-				h, err := readThreadHeader(filepath.Join(args[1], d.Name()))
-				if err != nil {
-					return err
-				}
-				items = append(items, h)
-			}
-			return json.NewEncoder(out).Encode(items)
-		}
-	case "bind":
-		if len(args) == 4 {
-			return s.locked(func() error { return s.bindThread(args[1], args[2], args[3]) })
-		}
-	case "pack":
-		if len(args) == 3 {
-			return s.packThread(args[1], args[2], out)
-		}
-	case "unpack":
-		if len(args) == 5 && args[1] == "--accept-native-merge" && threadUUID.MatchString(args[2]) {
-			return s.unpackThread(args[2], args[3], args[4], out)
-		}
-	}
-	return errors.New(threadUsage)
 }
 
-func (s store) bindThread(id, cwd, path string) error {
-	t, err := s.load()
-	if err != nil {
-		return err
+type threadSelection struct {
+	store
+	id, cwd, path, bucket string
+	out                   io.Writer
+	dirs                  []os.DirEntry
+	list                  []threadInfo
+	header                threadInfo
+	prior, requested      binding
+	approvals             map[string]binding
+}
+
+func observed(yes bool) uint64 {
+	if yes {
+		return 1
 	}
-	if i := t.index(id); i < 0 || t.Entries[i].Kind != "local" {
-		return errors.New("thread bind requires a local entry; no guest or Bay entry can authorize host OMP")
-	}
-	bindings, err := s.bindings()
-	if err != nil {
-		return err
-	}
-	h, err := readThreadHeader(path)
-	if err != nil {
-		return err
-	}
-	dir, err := threadCWD(cwd)
-	if err != nil {
-		return err
-	}
-	if h.CWD != dir {
-		return errors.New("session cwd differs from the selected checkout; use thread pack and unpack to relocate it")
-	}
-	p, err := threadOMP()
-	if err != nil {
-		return err
-	}
-	b := binding{Dir: dir, Argv: []string{p, "--cwd", dir, "--resume", h.Path}, ThreadID: h.ID}
-	if !validBindingText(b.Dir, b.Argv) {
-		return errors.New("OMP binding contains invalid text")
-	}
-	if old, ok := bindings[id]; ok {
-		if old.ThreadID == b.ThreadID && old.Dir == b.Dir && slices.Equal(old.Argv, b.Argv) {
-			return nil
+	return 2
+}
+
+func (s *threadSelection) effect(op string, _ uint64) (uint64, error) {
+	var err error
+	switch op {
+	case "open session bucket":
+		s.dirs, err = os.ReadDir(s.bucket)
+		s.list = []threadInfo{}
+	case "next candidate":
+		if len(s.dirs) == 0 {
+			return 3, nil
 		}
-		return errors.New("entry already has an authorization; review bindings and unbind it before choosing a different conversation")
+		d := s.dirs[0]
+		s.dirs = s.dirs[1:]
+		if d.Type().IsRegular() && nativethread.Journal(d.Name()) {
+			s.path = filepath.Join(s.bucket, d.Name())
+			return 2, nil
+		}
+	case "selected header":
+		s.header, err = readThreadHeader(s.path)
+	case "append candidate":
+		s.list = append(s.list, s.header)
+	case "report candidates":
+		err = json.NewEncoder(s.out).Encode(s.list)
+	case "lookup local entry":
+		t, err := s.load()
+		if err != nil {
+			return 0, err
+		}
+		i := t.index(s.id)
+		return observed(i >= 0 && nativethread.LocalEntry(t.Entries[i].Kind)), nil
+	case "load private approvals":
+		s.approvals, err = s.bindings()
+	case "resolve selected checkout":
+		s.cwd, err = threadCWD(s.cwd)
+	case "selected checkout verdict":
+		return observed(nativethread.SessionResult(false, s.header.ID, s.header.ID, s.cwd, s.cwd, s.header.CWD) == nativethread.SameID), nil
+	case "construct exact approval":
+		omp, err := threadOMP()
+		if err != nil {
+			return 0, err
+		}
+		s.requested = binding{Dir: s.cwd, Argv: []string{omp, "--cwd", s.cwd, "--resume", s.header.Path}, ThreadID: s.header.ID}
+		return observed(validBindingText(s.requested.Dir, s.requested.Argv)), nil
+	case "lookup prior approval":
+		var exists bool
+		s.prior, exists = s.approvals[s.id]
+		return observed(!exists), nil
+	case "prior shape":
+		b := &s.prior
+		return observed(nativethread.Authorization(b.local(), b.ThreadID, b.Dir, b.Argv)), nil
+	case "same approval":
+		b, old := &s.requested, &s.prior
+		return observed(nativethread.SameBinding(old.ThreadID, old.Dir, old.Argv[0], old.Argv[4], b.ThreadID, b.Dir, b.Argv[0], b.Argv[4])), nil
+	case "persist exact approval":
+		s.approvals[s.id] = s.requested
+		err = s.saveBindings(s.approvals)
+	case "approved header":
+		s.header, err = readThreadHeader(s.prior.Argv[4])
+	case "resume verdict":
+		// Failed canonicalization supplies no absolute directory. Vive preserves
+		// the different-conversation refusal ahead of the stale-checkout one.
+		dir, _ := threadCWD(s.prior.Dir)
+		return uint64(nativethread.SessionResult(false, s.prior.ThreadID, s.header.ID, s.prior.Dir, dir, s.header.CWD)) + 1, nil
+	default:
+		return 0, fmt.Errorf("unknown native selection effect %q", op)
 	}
-	bindings[id] = b
-	return s.saveBindings(bindings)
+	return 1, err
 }

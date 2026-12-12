@@ -13,11 +13,12 @@ Pick the work you meant, not whichever chat was last active in a folder. Press *
 
 ## Try a local tree
 
-On Linux with Go 1.24 or newer, install the picker and put it on your `PATH`:
+On Linux, build the picker with Go 1.24+ and a system C compiler (`cc`). The generated Vive code is included; building or using the picker does not download a Vive toolchain.
 
 ```sh
-GOBIN="$HOME/.local/bin" go install github.com/shahzadlone/session-map/cmd/session-map@latest
-export PATH="$HOME/.local/bin:$PATH"
+make build
+export PATH="$PWD/bin:$PATH"
+session-map
 ```
 
 Start in any directory. If you do not yet have a default map, `session-map list` tells you how to start, and `session-map` opens a welcome screen. Press **i** to create an empty map or **q** to leave without writing anything. If you already have a saved map, restore it instead. Nothing scans your folders or starts a program.
@@ -50,9 +51,11 @@ A real terminal recording with a disposable map. Filter across collapsed groups,
 
 ## Built with Vive
 
-The [routing policy](internal/viveplan/planner.vive) is written in [Vive](https://github.com/vive-code-lang/vive). Regeneration evaluates every policy input with both native Vive and the Core reference interpreter. The ordinary build uses the checked-in results; it needs no Vive compiler. The Linux terminal, filesystem and external-tool adapters are Go. No model subscription or hosted sandbox is required.
+[Vive](https://github.com/vive-code-lang/vive) runs inside the binary. The [native sources](native/) implement command handling, tree validation, the picker, launch decisions, and the checks for Podman, Herdr, Rex and OMP. The host adapters perform Linux system calls, JSON/archive I/O and calls to those tools. Session Map does not shell out to a Vive interpreter and does not require a model subscription or hosted sandbox.
 
-To verify the checked-in policy tables on a development machine, run `sh internal/viveplan/generate.sh --check`. See the [generation script](internal/viveplan/generate.sh) for the compiler pin and offline/source options.
+`make build` links the [Vive entry point](native/entry/) with the Linux host library. The `go install` distribution uses the same entry and routing code. Neither carries a separate Go picker or an alternate launch policy.
+
+To change the native implementation, edit the `.vive` sources and run `make generate-vive`. `make check-vive` reproduces the checked-in C with the [pinned compiler](tools/vive-revision), and compares the routing decisions with the Vive Core reference interpreter. See the [generator](tools/vive-native.sh) for offline and trusted-source options.
 
 ## Reference
 

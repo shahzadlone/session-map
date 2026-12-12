@@ -24,21 +24,21 @@ func TestFirstRunListDoesNotWrite(t *testing.T) {
 		want string
 	}{{nil, "session-map init"}, {[]string{"--json"}, "[]"}} {
 		out.Reset()
-		if err := s.browse("list", tc.args, &out, true); err != nil || !strings.Contains(out.String(), tc.want) {
+		if err := s.dispatch("list", tc.args, &out, true); err != nil || !strings.Contains(out.String(), tc.want) {
 			t.Fatalf("%v: %s / %v", tc.args, out.String(), err)
 		}
 	}
 	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
 		t.Fatal("first browse wrote to disk", entries, err)
 	}
-	if err := s.browse("list", nil, &out, false); !errors.Is(err, os.ErrNotExist) {
+	if err := s.dispatch("list", nil, &out, false); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("missing explicit map accepted", err)
 	}
 	run(t, s, "init")
 	if err := os.WriteFile(s.path, []byte("broken"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.browse("list", []string{"--json"}, &out, true); err == nil {
+	if err := s.dispatch("list", []string{"--json"}, &out, true); err == nil {
 		t.Fatal("corrupt default map treated as empty")
 	}
 }

@@ -87,12 +87,8 @@ func startPane(t *testing.T, s store, bay string) *pane {
 	if err = ioctl(sl.Fd(), syscall.TCGETS, unsafe.Pointer(&p.original)); err != nil {
 		t.Fatal(err)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-	p.cmd = exec.CommandContext(ctx, exe)
+	p.cmd = exec.CommandContext(ctx, cliExecutable(t))
 	if s.path != "" {
 		p.cmd.Args = append(p.cmd.Args, "--map", s.path)
 	}

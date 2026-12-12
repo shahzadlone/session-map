@@ -15,6 +15,10 @@ var errThreadBusy = errors.New("this OMP conversation is already open through Se
 // Do not unlink on release: another opener may already hold this inode. The
 // kernel drops the lock after the last descriptor closes, including on crash.
 func (s store) threadLease(id string) (*os.File, error) {
+	return s.acquireThreadLease(id, true)
+}
+
+func (s store) acquireThreadLease(id string, inherit bool) (*os.File, error) {
 	if err := s.checkPrivate(true); err != nil {
 		return nil, err
 	}
@@ -37,6 +41,10 @@ func (s store) threadLease(id string) (*os.File, error) {
 			return nil, errThreadBusy
 		}
 		return nil, err
+	}
+	// Transfer leases retain the kernel's atomic close-on-exec flag.
+	if !inherit {
+		return f, nil
 	}
 	// This is the only intentional inherited FD. Keep the same foreground PID
 	// for signals, PTY ownership, and OMP itself; no supervisor or PID file.

@@ -4,456 +4,200 @@ import (
 	"fmt"
 	"os"
 	"strconv"
-	"strings"
-	"unicode"
-	"unicode/utf8"
+
+	"github.com/shahzadlone/session-map/internal/nativebay"
+	"github.com/shahzadlone/session-map/internal/nativepicker"
 )
 
-type row struct {
-	e     entry
-	depth int
-}
 type view struct {
-	tree                   *tree
-	bindings               map[string]binding
-	children               map[string][]entry
-	expanded               map[string]bool
-	phases                 map[string]string
-	missing                map[string]bool
-	fresh                  bool
-	visible                []row
-	cursor, offset         int
-	query, notice, confirm string
-	editing                bool
-	color                  bool
-	focusTarget            func(string) error
-	previewPlan            func(string) (routePlan, error)
-	preview                *routePlan
-	initialize             func() error // Only for an absent default map.
+	tree        *tree
+	model       *nativepicker.Model
+	bindings    map[string]binding
+	phases      map[string]string
+	missing     map[string]bool
+	notice      nativepicker.Effect
+	color       bool
+	focusTarget func(string) error
+	previewPlan func(string) (routePlan, error)
+
+	initialize func() error // Only for an absent default map.
 }
 
-func newView(t *tree, b map[string]binding) *view {
+func newView(t *tree, b map[string]binding) (*view, error) {
 	term := os.Getenv("TERM")
-	v := &view{tree: t, bindings: b, expanded: map[string]bool{}, color: os.Getenv("NO_COLOR") == "" && term != "" && term != "dumb"}
-	v.childrenIndex()
-	return v
+	m := nativepicker.New(len(t.Entries))
+	slots := make(map[string]int, len(t.Entries))
+	for i, e := range t.Entries {
+		slots[e.ID] = i + 1
+	}
+	for i, e := range t.Entries {
+		m.SetNode(i, slots[e.Parent], e.Name, e.Bay)
+	}
+	if err := m.Build(); err != nil {
+		return nil, err
+	}
+	return &view{tree: t, model: m, bindings: b, color: os.Getenv("NO_COLOR") == "" && term != "" && term != "dumb"}, nil
 }
 func (v *view) refresh() {
-	v.missing = nil
-	for _, e := range v.tree.Entries {
-		if e.Kind == "bay" {
-			v.phases, _ = bayPhases()
-			for _, candidate := range v.tree.Entries {
-				if _, registered := v.phases[candidate.Bay]; candidate.Kind == "bay" && registered {
-					var report struct {
-						Version int      `json:"version"`
-						Missing []string `json:"missing"`
-					}
-					if bayJSON(&report, "doctor") == nil && report.Version == 1 {
-						v.missing = make(map[string]bool, len(report.Missing))
-						for _, id := range report.Missing {
-							v.missing[id] = true
-						}
-					}
-					break
+	defer v.observeDisplay()
+	v.phases, v.missing = nil, nil
+	var report struct {
+		Version int      `json:"version"`
+		Missing []string `json:"missing"`
+	}
+	ok := nativebay.Inventory(func(op nativebay.Operation, i uint64) (uint64, error) {
+		switch op {
+		case nativebay.NextBay:
+			for ; i < uint64(len(v.tree.Entries)); i++ {
+				if v.tree.Entries[i].Kind == "bay" {
+					return i + 1, nil
 				}
 			}
-			return
+		case nativebay.ListRegistry:
+			var err error
+			v.phases, err = bayPhases()
+			return 1, err
+		case nativebay.Registered:
+			if _, ok := v.phases[v.tree.Entries[i-1].Bay]; ok {
+				return 1, nil
+			}
+		case nativebay.Doctor:
+			err := bayJSON(&report, "doctor")
+			return uint64(report.Version), err
+		case nativebay.ApplyMissing:
+			v.missing = make(map[string]bool, len(report.Missing))
+			for _, id := range report.Missing {
+				v.missing[id] = true
+			}
+			return 1, nil
 		}
+		return 0, nil
+	})
+	if !ok {
+		v.phases, v.missing = nil, nil
 	}
 }
-func (v *view) status(e entry) string {
+func (v *view) observeDisplay() {
+	v.model.BeginObservations()
+	for i, e := range v.tree.Entries {
+		v.model.Observe(i, v.facts(e), e.ID, e.Bay, v.phases[e.Bay])
+	}
+}
+func (v *view) row(i int) (entry, int, bool) {
+	index, depth, expanded := v.model.Row(i)
+	return v.tree.Entries[index], depth, expanded
+}
+
+func (v *view) freshSelection() bool { return v.model.Mode() == nativepicker.Fresh }
+
+// Bindings and Bay probes are host observations, not launch permissions.
+// The native state machine consumes them and gates both confirmation modes.
+func (v *view) facts(e entry) int {
 	switch e.Kind {
-	case "bay":
-		p := "unavailable"
-		if v.phases != nil {
-			p = v.phases[e.Bay]
-			if p == "" {
-				p = "not enrolled"
-				if e.Digest != "" {
-					p = "recipe-only (fresh)"
-				}
-			} else if v.missing[e.Bay] {
-				p = "missing disk (registered)"
-			}
-		}
-		return "BAY " + e.Bay + " · " + p
-	case "container":
-		if v.bindings[e.ID].Container != nil {
-			return "ROOTLESS CONTAINER · bound"
-		}
-		return "ROOTLESS CONTAINER · unbound"
 	case "local":
 		if v.bindings[e.ID].local() {
-			return "LOCAL UNCONFINED"
+			return nativepicker.Local | nativepicker.Bound
 		}
-		return "LOCAL UNCONFINED · unbound"
+		return nativepicker.Local
+	case "container":
+		if v.bindings[e.ID].Container != nil {
+			return nativepicker.Container | nativepicker.Bound
+		}
+		return nativepicker.Container
+	case "bay":
+		f := nativepicker.Bay
+		if e.Digest != "" {
+			f |= nativepicker.Pinned
+		}
+		if v.phases != nil {
+			f |= nativepicker.RegistryKnown
+		}
+		if v.phases[e.Bay] != "" {
+			f |= nativepicker.Registered
+		}
+		if v.missing[e.Bay] {
+			f |= nativepicker.Missing
+		}
+		if v.bindings[e.ID].Recipe.matches(e) {
+			f |= nativepicker.RecipeAuthorized
+		}
+		return f
 	default:
-		return "GROUP"
+		return nativepicker.Group
 	}
 }
-func (v *view) rows() []row {
-	if v.visible != nil {
-		return v.visible
-	}
-	rows := make([]row, 0)
-	q := strings.ToLower(v.query)
-	var visit func(string, int, bool)
-	visit = func(parent string, depth int, matchedParent bool) {
-		for _, e := range v.children[parent] {
-			at := len(rows)
-			matches := q == "" || matchedParent || strings.Contains(strings.ToLower(e.Name), q) || strings.Contains(strings.ToLower(e.Bay), q)
-			rows = append(rows, row{e, depth})
-			if e.Kind == "group" && (q != "" || v.expanded[e.ID]) {
-				visit(e.ID, depth+1, matches)
-			}
-			if !matches && len(rows) == at+1 {
-				rows = rows[:at]
-			}
-		}
-	}
-	visit("", 0, false)
-	v.visible = rows
-	return rows
-}
-func (v *view) homeFilter() { v.visible = nil; v.cursor = 0; v.offset = 0 }
 
-// key returns an entry ID only when the selection is ready to replace this process.
-func (v *view) key(k string) (id string, done bool) {
-	if k == "interrupt" {
-		return "", true
+// Only effects cross back into the host. A selection is still rechecked by
+// openSelection/enroll after the terminal has been restored.
+func (v *view) key(k rune) (string, bool, error) {
+	m := v.model
+	mode := m.Mode()
+	var e entry
+	var facts int
+	if m.Count() != 0 {
+		e, _, _ = v.row(m.Cursor())
+		if mode == nativepicker.Browse {
+			facts = v.facts(e)
+		}
 	}
-	if v.initialize != nil {
-		switch k {
-		case "q":
-			return "", true
-		case "i":
-			if err := v.initialize(); err != nil {
-				v.notice = "Cannot create map: " + err.Error()
+	if mode == nativepicker.Browse {
+		v.notice = nativepicker.Nothing
+	}
+	effect, err := m.Step(k, facts)
+	if err != nil {
+		return "", false, err
+	}
+	if mode != m.Mode() {
+		switch m.Mode() {
+		case nativepicker.Fresh:
+			m.SetFields(e.Bay, e.Repo, e.Digest)
+		case nativepicker.Confirm:
+			bind := v.bindings[e.ID]
+			if c := bind.Container; c != nil {
+				m.SetFields(c.containerID(), strconv.QuoteToASCII(c.Volume), strconv.QuoteToASCII(c.Destination))
 			} else {
-				v.initialize = nil
-				v.notice = ""
+				m.SetLocalReview(bind.Dir, bind.Argv)
 			}
 		}
-		return
 	}
-	if v.preview != nil {
-		if k == "escape" || k == "p" || k == "q" || k == "enter" {
-			v.preview = nil
-		}
-		return
-	}
-	if v.confirm != "" {
-		switch k {
-		case "enter":
-			if !v.fresh {
-				return v.confirm, true
-			}
-		case "y":
-			if v.fresh {
-				return v.confirm, true
-			}
-		case "escape", "q", "n":
-			v.confirm = ""
-			v.fresh = false
-		}
-		return
-	}
-	if v.editing {
-		switch k {
-		case "enter":
-			v.editing = false
-		case "escape":
-			v.editing = false
-			v.query = ""
-			v.homeFilter()
-		case "backspace":
-			_, size := utf8.DecodeLastRuneInString(v.query)
-			v.query = v.query[:len(v.query)-size]
-			v.homeFilter()
-		default:
-			r, n := utf8.DecodeRuneInString(k)
-			if n == len(k) && unicode.IsPrint(r) && len(v.query)+n <= 256 {
-				v.query += k
-				v.homeFilter()
-			}
-		}
-		return
-	}
-	v.notice = ""
-	rows := v.rows()
-	switch k {
-	case "q":
-		return "", true
-	case "escape":
-		if v.query != "" {
-			v.query = ""
-			v.homeFilter()
-		}
-	case "/":
-		v.editing = true
-	case "r":
+	switch effect {
+	case nativepicker.Nothing:
+	case nativepicker.Quit:
+		return "", true, nil
+	case nativepicker.Select:
+		return e.ID, true, nil
+	case nativepicker.Refresh:
 		v.refresh()
-	case "p":
-		if len(rows) > 0 {
-			p, err := v.previewPlan(rows[v.cursor].e.ID)
-			if err != nil {
-				v.notice = "Preview unavailable; reopen the map"
-			} else {
-				v.preview = &p
-			}
-		}
-	case "f":
-		if len(rows) > 0 && rows[v.cursor].e.Kind != "group" {
-			if err := v.focusTarget(rows[v.cursor].e.ID); err != nil {
-				v.notice = "Focus unavailable · inspect or pin the intended pane"
-			} else {
-				return "", true
-			}
-		}
-	case "n":
-		if len(rows) == 0 {
-			return
-		}
-		e := rows[v.cursor].e
-		switch {
-		case e.Kind != "bay" || e.Digest == "":
-			v.notice = "Fresh enrollment requires a Bay entry with a pinned recipe"
-		case v.phases == nil:
-			v.notice = "Bay registry unavailable; fresh enrollment blocked"
-		case v.phases[e.Bay] != "":
-			v.notice = "Already registered; repair or restore instead of enrolling"
-		case !v.bindings[e.ID].Recipe.matches(e):
-			v.notice = "Review local recipe and authorize it with bind-recipe"
-		default:
-			v.confirm, v.fresh = e.ID, true
-		}
-	case "up", "k":
-		if v.cursor > 0 {
-			v.cursor--
-		}
-	case "down", "j":
-		if v.cursor+1 < len(rows) {
-			v.cursor++
-		}
-	case "left", "h", "right", "l", "enter":
-		if len(rows) == 0 {
-			return
-		}
-		e := rows[v.cursor].e
-		switch k {
-		case "left", "h":
-			if v.expanded[e.ID] && v.query == "" {
-				delete(v.expanded, e.ID)
-				v.visible = nil
-			} else if e.Parent != "" {
-				for i := v.cursor - 1; i >= 0; i-- {
-					if rows[i].e.ID == e.Parent {
-						v.cursor = i
-						break
-					}
-				}
-			}
-		case "right", "l":
-			if e.Kind == "group" {
-				if !v.expanded[e.ID] && v.query == "" {
-					v.expanded[e.ID] = true
-					v.visible = nil
-				} else if v.cursor+1 < len(rows) && rows[v.cursor+1].e.Parent == e.ID {
-					v.cursor++
-				}
-			}
-		case "enter":
-			switch e.Kind {
-			case "group":
-				if v.query != "" {
-					v.notice = "Clear the filter (Esc) to collapse groups"
-				} else {
-					v.expanded[e.ID] = !v.expanded[e.ID]
-					v.visible = nil
-				}
-			case "container":
-				if v.bindings[e.ID].Container == nil {
-					v.notice = "No container approval: use session-map container bind"
-				} else {
-					v.confirm = e.ID
-				}
-			case "local":
-				if !v.bindings[e.ID].local() {
-					v.notice = "No local authorization: use session-map bind"
-				} else {
-					v.confirm = e.ID
-				}
-			case "bay":
-				if v.phases != nil && v.phases[e.Bay] == "" {
-					v.notice = "Not enrolled here. Restore prior work, or press n for a pinned fresh recipe."
-				} else if v.missing[e.Bay] {
-					v.notice = "Registered disk missing. Restore a verified backup."
-				} else {
-					return e.ID, true
-				}
-			}
-		}
-	}
-	return
-}
-
-// Cursor addressing rather than scrolling newlines keeps the last terminal row usable.
-func (v *view) frame(height, width int) string {
-	var b strings.Builder
-	b.WriteString("\x1b[H\x1b[2J")
-	paint := func(y int, s, style string) {
-		if y < 1 || y > height {
-			return
-		}
-		fmt.Fprintf(&b, "\x1b[%d;1H", y)
-		cells := 0
-		for i, r := range s {
-			cost := 1
-			if r > 127 {
-				cost = 2
-			}
-			if cells+cost >= width {
-				s = s[:i]
-				break
-			}
-			cells += cost
-		}
-		if v.color && style != "" {
-			b.WriteString(style)
-			b.WriteString(s)
-			b.WriteString("\x1b[0m")
+	case nativepicker.ShowPreview:
+		p, err := v.previewPlan(e.ID)
+		if err != nil {
+			v.notice = effect
 		} else {
-			b.WriteString(s)
+			m.SetFields(p.Name, p.Boundary, p.Action, p.Reason, p.Source, p.ObservedAt.Format("15:04:05 UTC"))
+			m.SetMode(nativepicker.Preview)
 		}
-	}
-	const title = "\x1b[1;36m"
-	const caution = "\x1b[1;33m"
-	line := func(y int, s string) { paint(y, s, "") }
-	if height < 5 || width < 24 {
-		line(1, "Resize terminal (min 24x5)")
-		return b.String()
-	}
-	if v.initialize != nil {
-		paint(1, "Welcome to Session Map", title)
-		line(2, "i: create an empty map")
-		line(3, "q: quit")
-		if v.notice != "" {
-			paint(height-1, strconv.QuoteToASCII(v.notice), caution)
-		}
-		return b.String()
-	}
-	if p := v.preview; p != nil {
-		paint(1, "ROUTE PREVIEW   /   "+p.Name, title)
-		paint(2, p.Boundary+"  /  "+p.Action, caution)
-		y, text := 3, ""
-		for _, word := range strings.Fields(p.Reason) {
-			if text != "" && len(text)+1+len(word) >= width {
-				if y < height-1 {
-					line(y, text)
-				}
-				y++
-				text = ""
-			}
-			if text != "" {
-				text += " "
-			}
-			text += word
-		}
-		if y < height-1 {
-			line(y, text)
-		}
-		line(height-1, "Source: "+p.Source+" · "+p.ObservedAt.Format("15:04:05 UTC"))
-		line(height, "Esc back · Nothing launched")
-		return b.String()
-	}
-	if v.confirm != "" {
-		if v.fresh {
-			e := v.tree.Entries[v.tree.index(v.confirm)]
-			paint(1, "FRESH ENROLLMENT - not a restore", caution)
-			line(2, "Bay: "+e.Bay)
-			line(3, "Repo: "+e.Repo)
-			line(4, "SHA256: "+e.Digest)
-			line(height, "y: create NEW project   Esc: cancel")
-			return b.String()
-		}
-		bind := v.bindings[v.confirm]
-		if a := bind.Container; a != nil {
-			paint(1, "ROOTLESS CONTAINER   /   SHARED HOST KERNEL", caution)
-			line(2, "ID: "+a.containerID())
-			line(3, "Volume: "+strconv.QuoteToASCII(a.Volume)+" at "+strconv.QuoteToASCII(a.Destination))
-			line(height, "Enter: recheck and attach   Esc: cancel")
-			return b.String()
-		}
-		paint(1, "UNCONFINED LOCAL LAUNCH", caution)
-		line(2, "cwd: "+strconv.QuoteToASCII(bind.Dir))
-		argv := make([]string, len(bind.Argv))
-		for i, arg := range bind.Argv {
-			argv[i] = strconv.QuoteToASCII(arg)
-		}
-		line(3, "argv: "+strings.Join(argv, " "))
-		line(height, "Enter: launch   Esc: cancel")
-		return b.String()
-	}
-	head := "Session Map"
-	if v.query != "" || v.editing {
-		head += "   /" + v.query
-	}
-	rows := v.rows()
-	if width >= 52 {
-		head += fmt.Sprintf("    /    %d visible", len(rows))
-	}
-	paint(1, head, title)
-	page := height - 3
-	if v.cursor < v.offset {
-		v.offset = v.cursor
-	}
-	if v.cursor >= v.offset+page {
-		v.offset = v.cursor - page + 1
-	}
-	if len(rows) == 0 {
-		if len(v.tree.Entries) == 0 {
-			line(2, "Empty map")
-			line(3, "session-map add group Work")
+	case nativepicker.Focus:
+		if err := v.focusTarget(e.ID); err != nil {
+			v.notice = effect
 		} else {
-			line(2, "No matches · Esc clears the filter")
+			return "", true, nil
 		}
-	}
-	for i := v.offset; i < len(rows) && i < v.offset+page; i++ {
-		r := rows[i]
-		arrow := "  "
-		if i == v.cursor {
-			arrow = "> "
-		}
-		kind := v.status(r.e)
-		switch r.e.Kind {
-		case "group":
-			kind = "[+]"
-			if v.expanded[r.e.ID] || v.query != "" {
-				kind = "[-]"
-			}
-		default:
-			kind = "[" + kind + "]"
-		}
-		style := ""
-		if i == v.cursor {
-			style = "\x1b[7m"
-		}
-		paint(2+i-v.offset, arrow+strings.Repeat("  ", min(r.depth, 4))+kind+" "+r.e.Name, style)
-	}
-	if v.notice != "" {
-		paint(height-1, v.notice, caution)
-	} else if len(rows) > 0 {
-		line(height-1, "ID "+rows[v.cursor].e.ID)
-	}
-	if v.editing {
-		line(height, "Filter: type · Enter apply · Esc clear")
-	} else {
-		if width < 64 {
-			line(height, "Enter open  p plan  / find  q quit")
+	case nativepicker.Initialize:
+		if err := v.initialize(); err != nil {
+			m.SetFields(strconv.QuoteToASCII(err.Error()))
+			v.notice = effect
 		} else {
-			line(height, "Enter open  p plan  f focus  / find  n fresh  r refresh  q quit")
+			v.initialize = nil
+			v.notice = nativepicker.Nothing
+			m.SetMode(nativepicker.Browse)
 		}
+	case nativepicker.Refilter:
+		return "", false, m.Filter()
+	default:
+		if effect < nativepicker.NeedPinned || effect > nativepicker.DiskMissing {
+			return "", false, fmt.Errorf("unknown picker effect %d", effect)
+		}
+		v.notice = effect
 	}
-	return b.String()
+	return "", false, nil
 }
