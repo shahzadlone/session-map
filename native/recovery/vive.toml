@@ -1,0 +1,11 @@
+[package]
+name = "recovery"
+version = "1"
+sources = ["lib.vive"]
+
+[exports]
+inventory = "vive_sm_recovery_inventory"
+registry_row = "vive_sm_recovery_registry_row"
+local = "vive_sm_recovery_local"
+classify = "vive_sm_recovery_classify"
+historical = "vive_sm_recovery_historical"

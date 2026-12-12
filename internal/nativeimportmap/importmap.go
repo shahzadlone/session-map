@@ -3,6 +3,8 @@ package nativeimportmap
 
 /*
 #cgo CFLAGS: -I${SRCDIR}/../viveruntime
+#cgo noescape vive_sm_import_registry_row
+#cgo nocallback vive_sm_import_registry_row
 #include "api.h"
 */
 import "C"
@@ -39,6 +41,17 @@ func bit(b bool) C.uint64_t {
 		return 1
 	}
 	return 0
+}
+
+// RegistryRow admits only valid enrolled project identities. A true return
+// retains the complete original map entry, regardless of preferred parent.
+func RegistryRow(version int, idOK, ownerOK bool, generation uint64, duplicate, mapped bool, phase string) (bool, error) {
+	var action C.uint64_t
+	if !bool(C.vive_sm_import_registry_row(C.uint64_t(version), bit(idOK), bit(ownerOK), C.uint64_t(generation), bit(duplicate), bit(mapped),
+		(*C.uint8_t)(unsafe.Pointer(unsafe.StringData(phase))), C.size_t(len(phase)), &action)) || action == 0 {
+		return false, errors.New("malformed or duplicate Bay project registration")
+	}
+	return action == 1, nil
 }
 
 func Publish(applying, matches bool, additions int) (bool, error) {

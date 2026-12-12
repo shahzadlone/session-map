@@ -1,0 +1,56 @@
+places: word
+arithmetic wrapping
+
+private fn absolute path:bytes -> yes
+  guard path.len != 0 else no
+  return path[0] == 47
+  no:
+  return 0
+
+# The caller selects one existing file. Never pass an ID or prefix to Pi's lookup.
+fn journal path:bytes -> yes
+  guard path.len > 6 else no
+  suffix := path[path.len - 6,6]
+  return suffix == ".jsonl"
+  no:
+  return 0
+
+# Pi's first physical record is its header, never an OMP title slot. UUID
+# syntax and RFC3339 are independently observed; absent version means v1.
+fn header version uuid timestamp, kind cwd:bytes -> yes
+  return version >= 1 && version <= 3 && uuid != 0 && timestamp != 0 && kind == "session" && absolute(cwd)? != 0
+
+# Entry kinds from the Pi 1.9.1 FileEntry union. Keep extension payloads
+# opaque. For tree journals require an entry id and a preceding parent or null.
+fn entry version id parent timestamp message_role, kind:bytes -> yes
+  guard timestamp != 0 else no
+  guard version == 1 || (id != 0 && parent != 0) else no
+  if kind == "message"
+    return message_role != 0
+  return kind == "custom" || kind == "custom_message" || kind == "context_edit" || kind == "session_info" || kind == "label" || kind == "model_change" || kind == "thinking_level_change" || kind == "usage" || kind == "compaction" || kind == "branch_summary"
+  no:
+  return 0
+
+fn selected expected actual approved recorded:bytes -> yes
+  return expected == actual && approved == recorded
+
+fn approval local argc, kind exe flag path journal_path:bytes -> yes
+  return local != 0 && argc == 3 && kind == "pi" && absolute(exe)? != 0 && flag == "--session" && absolute(path)? != 0 && path == journal_path && journal(path)? != 0
+
+# Wire format: fixed Pi-only/versioned prefix, binary SHA-256, raw JSONL.
+fn prefix edit dst:mutbytes -> count
+  magic := "SMAP-PI/1\n"
+  guard dst.len >= magic.len
+  for i in ..magic.len
+    dst[i] = magic[i]
+  return magic.len
+
+fn integrity expected actual:bytes -> yes
+  return expected.len == 32 && expected == actual
+
+fn request argc, verb:bytes -> action
+  if argc == 3 && verb == "pack"
+    return 1
+  if argc == 5 && verb == "unpack"
+    return 2
+  return 0

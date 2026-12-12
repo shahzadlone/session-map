@@ -1,0 +1,85 @@
+places: word
+
+# Bay's authenticated verify inventory has two distinct ownership semantics.
+# A move is a single, destination-bound project, never a forkable backup.
+fn inventory kind destination:bytes count valid_destination
+  guard count != 0, count <= 256
+  if kind == "backup"
+    guard destination.len == 0
+    return
+  guard kind == "move", count == 1, valid_destination != 0
+
+# A malformed inventory must not prove absence of an unrelated target.
+fn registry_row phase owner destination:bytes generation valid_owner valid_destination
+  guard generation != 0, valid_owner != 0
+  if destination.len != 0
+    guard phase == "retired", valid_destination != 0, destination != owner
+  guard phase == "running" || phase == "stopped" || phase == "starting" || phase == "retiring" || phase == "retired" || phase == "stopping" || phase == "failed" || phase == "creating" || phase == "maintenance" || phase == "importing"
+
+# Plan + list are independent reads. Admit only matching owner/generation and
+# phase; contradictions, even a race between two genuine reads, fail closed.
+# Local: 0 unknown, 1 absent, 2 running, 3 stopped, 4 missing disk,
+# 5 retiring, 6 retired (not necessarily a move), 7 retired to destination,
+# 8 other explicit block. Registry owner syntax is checked at the boundary.
+fn local version, expected id owner listed_owner phase listed_phase runtime decision reason destination:bytes generation listed_generation -> observation
+  if version != 1 || expected != id || owner != listed_owner || generation == 0 || generation != listed_generation || phase != listed_phase return 0
+  if runtime != "running" && runtime != "stopped" && runtime != "missing" return 0
+  if destination.len != 0 && (phase != "retired" || destination == owner) return 0
+  if phase == "retired" || phase == "retiring"
+    if decision != "blocked" || runtime == "running" return 0
+    if phase == "retiring" return 5
+    if destination.len != 0 return 7
+    return 6
+  if decision == "attach_or_start_guest_entry" && runtime == "running" && phase == "running" && reason.len == 0 return 2
+  if decision == "cold_open" && runtime == "stopped" && reason.len == 0
+    if phase == "stopped" || phase == "starting" || phase == "running" return 3
+  if decision != "blocked" || reason.len == 0 return 0
+  if reason == "disk missing; restore a verified backup"
+    if runtime != "missing" return 0
+    if phase == "stopped" || phase == "running" || phase == "starting" || phase == "maintenance" return 4
+    return 0
+  if phase == "stopped" || phase == "running" || phase == "starting" || phase == "stopping" || phase == "maintenance" || phase == "failed" || phase == "creating" || phase == "importing" return 8
+  return 0
+
+# 1 = approved peer with a positive past observation, 2 = unconfirmed pin or
+# failure. A historical move proves neither current ownership nor import.
+# Conflicts do not offer open, fork, enrollment or remote attach as a shortcut.
+fn classify here backup recipe move peer, owner destination moved_to peer_owner:bytes generation peer_generation -> state
+  if move != 0 && moved_to.len == 0 return 12
+  if here == 0 return 0
+  if here == 2 || here == 3
+    if move != 0 && owner != moved_to return 12
+    if peer == 3 || (peer != 0 && (owner != peer_owner || generation != peer_generation)) return 12
+    return here
+  if here == 5 || here == 6 || here == 8 return here
+  if here == 7
+    if move != 0 && moved_to != destination return 12
+    if peer == 3 || (peer != 0 && (peer_owner != destination || peer_generation != generation)) return 12
+    return 7
+  if here == 4
+    if peer == 3 || (peer != 0 && (owner != peer_owner || generation != peer_generation)) return 12
+    if move != 0 && owner != moved_to return 12
+    if backup != 0 return 9
+    return 4
+  if here != 1 return 0
+  if peer == 1
+    if move != 0 && moved_to != peer_owner return 12
+    return 13
+  if peer == 3 return 12
+  if move != 0 return 10
+  if peer != 0 return 14
+  if backup != 0 return 9
+  if recipe != 0 return 11
+  return 0
+
+# A recorded local observation is historical, not authority. An owner change
+# needs a handoff to the new owner; rollback of a retired writer is suspect.
+fn historical state, previous phase destination owner moved_to:bytes old_generation generation -> reconciled
+  if previous.len == 0 return state
+  if state == 11 return 0
+  if owner.len == 0 return state
+  if old_generation > generation return 12
+  if previous != owner && phase != "retired" && old_generation == generation return 12
+  if previous != owner && destination != owner && moved_to != owner return 12
+  if previous == owner && phase == "retired" && (state == 2 || state == 3) return 12
+  return state

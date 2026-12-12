@@ -6,3 +6,4 @@ sources = ["lib.vive"]
 [exports]
 classify = "vive_sm_import_classify"
 publication = "vive_sm_import_publication"
+registry_row = "vive_sm_import_registry_row"

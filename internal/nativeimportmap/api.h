@@ -13,6 +13,44 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+bool vive_sm_import_registry_row(uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3, uint64_t x4, uint64_t x5, const uint8_t *p6, size_t n6, uint64_t *result);
+#ifdef __cplusplus
+}
+#endif
+#if defined(VIVE_CPP_SPANS) && defined(__cplusplus) && __cplusplus >= 202002L && !defined(VV_SPANS_vive_sm_import_registry_row)
+#define VV_SPANS_vive_sm_import_registry_row
+extern "C++" {
+#include "vive_spans.h"
+namespace vive::borrowed {
+VV_BORROWED_INLINE bool vive_sm_import_registry_row(uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3, uint64_t x4, uint64_t x5, detail::bytes<const uint8_t> p6, uint64_t *result) {
+  return ::vive_sm_import_registry_row(x0, x1, x2, x3, x4, x5, p6.data(), p6.size(), result);
+}
+} }
+#endif
+#if defined(VIVE_CPP_SPANS) && defined(__cplusplus) && __cplusplus >= 202002L && !defined(VV_GET_vive_sm_import_registry_row)
+#define VV_GET_vive_sm_import_registry_row
+extern "C++" {
+#include "vive_results.h"
+namespace vive::borrowed {
+template<> struct detail::linked<&vive_sm_import_registry_row> {
+  using results = void(uint64_t *);
+};
+} }
+#endif
+
+#ifndef VV_HOST_TYPES
+#define VV_HOST_TYPES
+#ifndef __cplusplus
+#include <assert.h>
+#include <stdalign.h>
+#include <stdbool.h>
+#endif
+#include <stddef.h>
+#include <stdint.h>
+#endif
+#ifdef __cplusplus
+extern "C" {
+#endif
 bool vive_sm_import_publication(uint64_t x0, uint64_t x1, uint64_t x2, uint64_t *result);
 #ifdef __cplusplus
 }
@@ -85,6 +123,9 @@ VV_CPP_FUNCTION(classify, vive_sm_import_classify)
 #endif
 #ifndef publication
 VV_CPP_FUNCTION(publication, vive_sm_import_publication)
+#endif
+#ifndef registry_row
+VV_CPP_FUNCTION(registry_row, vive_sm_import_registry_row)
 #endif
 };
 #undef VV_CPP_FUNCTION

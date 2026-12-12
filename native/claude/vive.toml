@@ -1,0 +1,16 @@
+[package]
+name = "claude"
+version = "1"
+sources = ["lib.vive"]
+
+[exports]
+layout = "vive_sm_claude_layout"
+filename_ok = "vive_sm_claude_filename_ok"
+block = "vive_sm_claude_block"
+record = "vive_sm_claude_record"
+field = "vive_sm_claude_field"
+authorization = "vive_sm_claude_authorization"
+request = "vive_sm_claude_request"
+limits = "vive_sm_claude_limits"
+prefix = "vive_sm_claude_prefix"
+import_ok = "vive_sm_claude_import_ok"

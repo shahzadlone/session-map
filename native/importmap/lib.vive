@@ -21,6 +21,19 @@ fn classify current edit facts:mutbytes -> problem additions
       facts[i] = 1
   return 0, n
 
+# A list is evidence of membership, not fresh-enrollment metadata. Never
+# select a registration by its folder, VM name, display label or live phase.
+# The phase must be a valid Bay registry value, but does not affect the ID.
+fn registry_row version id_ok owner_ok generation duplicate mapped, phase:bytes -> action
+  if version != 1 || id_ok == 0 || owner_ok == 0 || generation == 0 || duplicate != 0 return 0
+  if phase == "creating" || phase == "stopped" || phase == "running" || phase == "maintenance" goto enrolled
+  if phase == "retired" || phase == "importing" || phase == "failed" goto enrolled
+  if phase == "stopping" || phase == "starting" || phase == "retiring" goto enrolled
+  return 0
+  enrolled:
+  if mapped != 0 return 1
+  return 2
+
 # The reviewed digest covers both input maps, including ordering and recipes.
 # Replay with an old digest must fail even if all its entries now already exist.
 fn publication applying matches additions -> action

@@ -1,0 +1,106 @@
+places: word
+
+private fn alnum b -> yes
+  return (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+
+private fn uuid id:bytes -> yes
+  guard id.len == 36 else no
+  for i in ..36
+    b = id[i]
+    if i == 8 || i == 13 || i == 18 || i == 23
+      guard b == 45 else no
+    else
+      guard (b >= 48 && b <= 57) || (b >= 97 && b <= 102) else no
+  return 1
+  no:
+  return 0
+
+# Accept the documented non-hashed Linux layout only. Never reverse the lossy
+# project-name encoding: match the ORIGINAL cwd from the conversation itself.
+fn filename_ok filename id:bytes -> yes
+  guard uuid(id)? != 0 && filename.len == 42 else no
+  return filename[0,36] == id && filename[36,6] == ".jsonl"
+  no:
+  return 0
+
+fn layout cwd bucket filename id:bytes -> yes
+  guard filename_ok(filename, id)? != 0 else no
+  guard cwd.len != 0 && cwd.len <= 200 && cwd.len == bucket.len else no
+  guard cwd[0] == 47 else no
+  for i in ..cwd.len
+    b = cwd[i]
+    guard b >= 32 && b <= 126 else no
+    want = if alnum(b)? != 0 then b else 45
+    guard bucket[i] == want else no
+  return 1
+  no:
+  return 0
+
+# 0: unsupported/ambiguous. 1: recognized out-of-band metadata (never
+# exported). 2: conversation message. 3: chained non-message; usable locally
+# but do not silently omit it or import native checkpoint/attachment state.
+fn record kind id cwd expected first mid role version:bytes mainline parent_ok -> action
+  if id.len != 0 && id != expected return 0
+  if cwd.len != 0 && first.len != 0 && cwd != first return 0
+  static for meta in ["file-history-snapshot", "summary", "custom-title", "ai-title", "last-prompt", "agent-name", "agent-color", "pr-link", "queue-operation", "atis-latch", "api-request-route", "mode", "cost-state"]
+    if kind == meta return 1
+  guard id == expected && uuid(expected)? != 0 && uuid(mid)? != 0 else no
+  guard cwd.len != 0 && cwd[0] == 47 && mainline != 0 && parent_ok != 0 else no
+  guard version.len >= 5 && version.len <= 9 && version[0,4] == "2.1." else no
+  for i in 4..version.len
+    guard version[i] >= 48 && version[i] <= 57 else no
+  if kind == "user" || kind == "assistant"
+    if role == kind return 2
+  if kind == "progress" || kind == "attachment" || kind == "system" return 3
+  no:
+  return 0
+
+# Projection, not a copy of native settings or even of every field on a
+# message row. In-band content (including tool calls/results) remains private.
+# The common API content blocks that can be preserved without resolving any
+# outside resource. Nested tool-result content is text-only, never a file.
+fn block role kind:bytes nested -> shape
+  if kind == "text" return 1
+  if nested != 0 return 0
+  if role == "user" && kind == "tool_result" return 2
+  if role == "assistant"
+    if kind == "tool_use" return 3
+    if kind == "thinking" return 4
+    if kind == "redacted_thinking" return 5
+  return 0
+
+fn field nested, key:bytes -> keep
+  if nested != 0
+    static for k in ["role", "content", "id", "type", "model", "stop_reason", "stop_sequence", "usage"]
+      if key == k return 1
+  else
+    static for k in ["parentUuid", "uuid", "sessionId", "cwd", "isSidechain", "version", "type", "timestamp", "userType", "message"]
+      if key == k return 1
+  return 0
+
+fn authorization argc local, harness omp exe mode value flag selected path bound_id actual_id dir canonical recorded:bytes -> yes
+  guard argc == 5 && local != 0 && harness == "claude" && omp.len == 0 else no
+  guard exe.len != 0 && exe[0] == 47 && selected == path && selected.len != 0 && selected[0] == 47 else no
+  guard mode == "--permission-mode" && value == "default" && flag == "--resume" else no
+  guard bound_id == actual_id && uuid(actual_id)? != 0 else no
+  return dir == canonical && canonical == recorded
+  no:
+  return 0
+
+fn request argc, verb id:bytes -> mode
+  if argc == 3 && verb == "pack" return 1
+  if argc == 5 && verb == "unpack" && uuid(id)? != 0 return 2
+  return 0
+
+fn prefix edit dst:mutbytes -> count
+  magic := "SMAP-CLAUDE/1\n"
+  guard dst.len >= magic.len
+  for i in ..magic.len
+    dst[i] = magic[i]
+  return magic.len
+
+fn import_ok expected actual checkout recorded:bytes -> yes
+  return expected.len == 32 && expected == actual && checkout == recorded
+
+fn limits -> journal line rows
+  return 134217728, 8388608, 100000

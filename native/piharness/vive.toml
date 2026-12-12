@@ -1,0 +1,14 @@
+[package]
+name = "piharness"
+version = "1"
+sources = ["lib.vive"]
+
+[exports]
+header = "vive_sm_pi_header"
+entry = "vive_sm_pi_entry"
+journal = "vive_sm_pi_journal"
+selected = "vive_sm_pi_selected"
+approval = "vive_sm_pi_approval"
+request = "vive_sm_pi_request"
+prefix = "vive_sm_pi_prefix"
+integrity = "vive_sm_pi_integrity"
