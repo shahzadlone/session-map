@@ -1,0 +1,19 @@
+places: word
+# Each handle references one Go-owned operation. No address crosses the ABI.
+pub extern c noescape mkdir_directory h -> ok = sm_p_mkdir value
+pub extern c noescape open_directory h restricted writing -> ok = sm_p_opendir value
+pub extern c noescape open_document h relative -> ok = sm_p_open value
+pub extern c noescape stat_object h object -> mode = sm_p_stat value
+pub extern c noescape stat_uid h -> uid = sm_p_uid value
+pub extern c noescape stat_size h -> size = sm_p_size value
+pub extern c noescape read_bytes h count -> size = sm_p_read value
+pub extern c noescape decode_json h -> ok = sm_p_decode value
+pub extern c noescape encode_json h -> size = sm_p_encode value
+pub extern c noescape create_temp h -> status = sm_p_create value
+pub extern c noescape write_json h -> ok = sm_p_write value
+pub extern c noescape sync_object h object -> ok = sm_p_sync value
+pub extern c noescape close_object h object -> ok = sm_p_close value
+pub extern c noescape rename_temp h -> ok = sm_p_rename value
+pub extern c noescape link_temp h -> ok = sm_p_link value
+pub extern c noescape unlink_temp h -> ok = sm_p_unlink value
+pub extern c noescape unlink_document h -> ok = sm_p_remove value

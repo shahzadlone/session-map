@@ -1,0 +1,100 @@
+import host.vive
+places: word
+
+private fn equal a b:bytes -> yes
+  if a.len != b.len return 0
+  for i in ..a.len
+    if a[i] != b[i] return 0
+  return 1
+
+private fn target bay repo digest other_bay other_repo other_digest:bytes -> yes
+  if !equal(bay, other_bay)? return 0
+  if !equal(repo, other_repo)? return 0
+  return equal(digest, other_digest)?
+
+# A machine approval is independent of metadata in the portable map.
+fn matches kind bay repo digest approved_bay approved_repo approved_digest:bytes present -> yes
+  if !present || !equal(kind, "bay")? return 0
+  return target(bay, repo, digest, approved_bay, approved_repo, approved_digest)?
+
+# The picker confirmed the path too. A new binding for the same portable
+# target at another path is not the one the user saw.
+fn same_approval path bay repo digest shown_path shown_bay shown_repo shown_digest:bytes present -> yes
+  if !present || !equal(path, shown_path)? return 0
+  return target(bay, repo, digest, shown_bay, shown_repo, shown_digest)?
+
+private fn lower_hex n -> c
+  if n < 10 return 48 + n
+  return 87 + n
+
+# Compare SHA-256 of the actual bounded read, not a formatted checksum of
+# another open. Byte equality intentionally rejects uppercase pins.
+fn fingerprint pin sum:bytes -> yes
+  if pin.len != 64 || sum.len != 32 return 0
+  for i in ..32
+    c = sum[i]
+    if pin[i * 2] != lower_hex(c / 16)? return 0
+    if pin[i * 2 + 1] != lower_hex(c % 16)? return 0
+  return 1
+
+# The host never turns a failed I/O into false or "not registered".
+private fn effect handle op arg -> observation
+  encoded = recipe_effect(handle, op, arg)?
+  guard encoded != 0
+  return encoded - 1
+
+private fn revoke handle -> problem
+  loaded = effect(handle, 1, 0)?          # load bindings
+  if !effect(handle, 2, 0)? return 0    # no binding: no write
+  removed = effect(handle, 3, 0)?        # delete this entry's binding
+  saved = effect(handle, 4, 0)?          # publish bindings
+  return 0
+
+private fn review handle -> problem
+  if !effect(handle, 9, 0)? return 7     # absolute reviewed path
+  if !effect(handle, 10, 0)? return 8    # nofollow open + regular inode
+  if effect(handle, 11, 0)? > 65536 return 8
+  # Read from that same inode, bounded even when it grows after fstat.
+  if effect(handle, 12, 65537)? > 65536 return 9
+  if !effect(handle, 13, 0)? return 9    # fingerprint over the captured bytes
+  if effect(handle, 14, 0)? != 1 return 10  # JSON recipe version
+  if !effect(handle, 15, 0)? return 10   # pinned image, independently of recipe digest
+  return 0
+
+# Modes: 1 set/clear, 2 bind, 3 fresh enrollment, 4 revoke. Zero means
+# success. Policy refusals identify diagnostics; host failures abort via '?'.
+fn workflow handle mode count clear, kind repo digest old_repo old_digest:bytes -> problem
+  if mode == 4 return revoke(handle)?
+  if mode == 1
+    if count != 1 return 1
+    if clear
+      if repo.len != 0 || digest.len != 0 return 1
+    else
+      if !effect(handle, 5, 0)? return 1  # parsed public HTTPS repo
+      if !effect(handle, 6, 0)? return 1  # lowercase SHA-256 syntax
+    if !equal(kind, "bay")? return 2
+    if equal(repo, old_repo)? && equal(digest, old_digest)? return 0
+    changed = effect(handle, 7, 0)?      # update in-memory portable record
+    revoked = revoke(handle)?
+    saved = effect(handle, 8, 0)?        # only now replace portable map
+    return 0
+  if mode == 2
+    if count != 1 || !equal(kind, "bay")? || digest.len == 0 return 3
+    issue = review(handle)?
+    if issue != 0 return issue
+    loaded = effect(handle, 1, 0)?
+    bound = effect(handle, 16, 0)?       # record reviewed path and exact target
+    saved = effect(handle, 4, 0)?
+    return 0
+  guard mode == 3
+  if !equal(kind, "bay")? || digest.len == 0 return 4
+  if !effect(handle, 17, 0)? return 5    # reload portable entry and compare target
+  loaded = effect(handle, 1, 0)?
+  if !effect(handle, 18, 0)? return 6    # current private approval matches target
+  if !effect(handle, 19, 0)? return 6    # and is exactly the approval shown
+  issue = review(handle)?
+  if issue != 0 return issue
+  if effect(handle, 20, 0)? return 11    # registered (even missing disk): never enroll
+  ready = effect(handle, 21, 0)?         # unlink + seal read-only snapshot of captured bytes
+  ran = effect(handle, 22, 0)?           # Bay inherits only the read-only descriptor
+  return 0

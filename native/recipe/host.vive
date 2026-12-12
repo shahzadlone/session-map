@@ -1,0 +1,4 @@
+places: word
+# One synchronous invocation. Zero is a host error; other results encode
+# the unsigned observation plus one, including false/absent/empty.
+pub extern c noescape recipe_effect handle operation argument -> encoded = sm_recipe_effect value

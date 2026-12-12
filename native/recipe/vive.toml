@@ -1,0 +1,15 @@
+[package]
+name = "recipe"
+version = "1"
+sources = ["lib.vive"]
+
+[exports]
+workflow = "vive_sm_recipe_workflow"
+matches = "vive_sm_recipe_matches"
+same_approval = "vive_sm_recipe_same_approval"
+fingerprint = "vive_sm_recipe_fingerprint"
+
+[native]
+trust = ["recipe@1/host.vive"]
+[native.headers]
+"recipe@1/host.vive" = "host.h"

@@ -1,0 +1,16 @@
+[package]
+name = "persistence"
+version = "1"
+sources = ["lib.vive"]
+
+[exports]
+private_mode = "vive_sm_private_mode"
+check_directory = "vive_sm_check_directory"
+read_json = "vive_sm_read_json"
+publish = "vive_sm_publish_json"
+remove_private = "vive_sm_remove_private"
+
+[native]
+trust = ["persistence@1/host.vive"]
+[native.headers]
+"persistence@1/host.vive" = "host.h"

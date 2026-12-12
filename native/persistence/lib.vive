@@ -1,0 +1,117 @@
+import host.vive
+places: word
+
+# Native mode/uid observations are from lstat or from the actual open fd.
+fn private_mode mode uid owner -> yes
+  return uid == owner && (mode & 63) == 0
+
+private fn directory_ok h object owner -> yes
+  mode = stat_object(h, object)?
+  if (mode & 0xf000) != 0x4000 return 0
+  return private_mode(mode, stat_uid(h)?, owner)?
+
+# Results: 1 success, 0 host error, 2 unsafe directory, 3 unsafe file,
+# 4 file grew beyond the limit, 5 encoded document exceeds the limit.
+fn check_directory h create owner -> status
+  if create != 0
+    if mkdir_directory(h)? == 0 return 0
+  if directory_ok(h, 2, owner)? == 0 return 2
+  return 1
+
+private fn read_document h restricted owner limit -> result
+  if open_document(h, restricted)? == 0 return 0
+  status = 3
+  mode = stat_object(h, 0)?
+  if (mode & 0xf000) != 0x8000 goto close_file
+  if restricted != 0
+    if private_mode(mode, stat_uid(h)?, owner)? == 0 goto close_file
+  size = stat_size(h)?
+  if size > limit goto close_file
+  # Usually one read and an EOF probe suffice. A file can grow; stat size is
+  # only an allocation hint. Never request more than one byte over the limit.
+  count = size + 1
+  total = 0
+  read_more:
+  n = read_bytes(h, count)?
+  if n > count
+    status = 0
+    goto close_file
+  if n == 0
+    status = decode_json(h)?
+    goto close_file
+  total += n
+  if total > limit
+    status = 4
+    goto close_file
+  count -= n
+  if count == 0
+    count = limit + 1 - total
+    if count > 32768
+      count = 32768
+  goto read_more
+  close_file:
+  if close_object(h, 0)? == 0 return 0
+  return status
+
+fn read_json h restricted owner limit -> result
+  if restricted == 0 return read_document(h, 0, owner, limit)?
+  # Pin the checked owner-private directory; opening the document relative to
+  # this fd removes the check/use race even if the directory is renamed.
+  if open_directory(h, 1, 0)? == 0 return 0
+  status = 2
+  if directory_ok(h, 1, owner)? != 0
+    status = read_document(h, 1, owner, limit)?
+  if close_object(h, 1)? == 0 return 0
+  return status
+
+private fn install h exclusive -> status
+  new_temp:
+  created = create_temp(h)?
+  if created == 2 goto new_temp
+  if created == 0 return 0
+  ready = write_json(h)?
+  if ready != 0
+    ready = sync_object(h, 0)?
+  if close_object(h, 0)? == 0 goto discard
+  if ready == 0 goto discard
+  if exclusive != 0
+    if link_temp(h)? == 0 goto discard
+    # Sync the directory *after* dropping the staging link. Even if unlink
+    # fails, sync the successfully installed destination before reporting it.
+    removed = unlink_temp(h)?
+    if sync_object(h, 1)? == 0 return 0
+    return removed
+  if rename_temp(h)? == 0 goto discard
+  # Rename consumed the temp name; never unlink a subsequently reused name.
+  return sync_object(h, 1)?
+  discard:
+  if unlink_temp(h)? == 0 return 6
+  if sync_object(h, 1)? == 0 return 6
+  return 0
+
+fn publish h exclusive restricted owner limit -> result
+  # The codec reports the actual wire size, including the final newline.
+  size = encode_json(h)?
+  if size == 0 return 0
+  if size > limit return 5
+  if restricted != 0
+    if mkdir_directory(h)? == 0 return 0
+  if open_directory(h, restricted, 1)? == 0 return 0
+  status = 2
+  if restricted != 0
+    if directory_ok(h, 1, owner)? == 0 goto finish
+  status = install(h, exclusive)?
+  finish:
+  if close_object(h, 1)? == 0 return 0
+  return status
+
+# Revocation must unlink from the directory that actually passed the check.
+fn remove_private h owner -> result
+  if open_directory(h, 1, 1)? == 0 return 0
+  status = 2
+  if directory_ok(h, 1, owner)? != 0
+    status = unlink_document(h)?
+    if status != 0
+      status = sync_object(h, 1)?
+  if close_object(h, 1)? == 0 return 0
+  return status
