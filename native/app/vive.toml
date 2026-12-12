@@ -1,0 +1,15 @@
+[package]
+name = "app"
+version = "1"
+sources = ["lib.vive"]
+
+[exports]
+dispatch = "vive_sm_dispatch"
+public_repo = "vive_sm_public_repo"
+edit_target = "vive_sm_edit_target"
+selection = "vive_sm_selection"
+
+[native]
+trust = ["app@1/host.vive"]
+[native.headers]
+"app@1/host.vive" = "host.h"

@@ -1,0 +1,155 @@
+import host.vive
+places: word
+
+# Return the 1-based token number, or zero. Exact bytes, never prefixes.
+private fn token tokens value:bytes -> result
+  i, start, code = 0, 0, 1
+  scan:
+  if i < tokens.len
+    if tokens[i]? != 32
+      i++
+      goto scan
+  size = i - start
+  if size == value.len
+    j = 0
+    compare:
+    if j == size return code
+    if tokens[start+j]? == value[j]?
+      j++
+      goto compare
+  if i == tokens.len return 0
+  i++
+  start = i
+  code++
+  goto scan
+
+# A portable URL is data, not launch authority. The host supplies the URI
+# parser's decoded path and hostname. Domain-label policy and raw-byte policy
+# are evaluated together; malformed, credential-bearing and local URLs refuse.
+fn public_repo raw path host:bytes -> allowed
+  guard raw.len <= 2048, path.len >= 2, host.len >= 1, host.len <= 253 else deny
+  for c in raw
+    guard c >= 33, c <= 126 else deny
+    if c in [35, 63, 92] goto deny
+  for c in path
+    guard c >= 32 else deny
+    if c == 127 goto deny
+  i, start, dots = 0, 0, 0
+  labels:
+  if i < host.len
+    c = host[i]?
+    if c != 46
+      folded = c | 32
+      if c < 48 goto nondigit
+      if c <= 57 goto advance
+      nondigit:
+      if c != 45
+        guard folded >= 97, folded <= 122 else deny
+      advance:
+      i++
+      goto labels
+  n = i - start
+  guard n >= 1, n <= 63 else deny
+  guard host[start]? != 45, host[i-1]? != 45 else deny
+  if i < host.len
+    i++
+    start = i
+    dots++
+    goto labels
+  guard dots != 0 else deny
+  first = host[start]?
+  if first >= 48
+    if first <= 57 goto deny
+  tld = token("localhost local internal", host[start,n])?
+  if tld != 0 goto deny
+  return 1
+  deny:
+  return 0
+
+# target syntax and authority transitions: 0 invalid, 1 keep authority,
+# 2 revoke prior approvals before writing a different route.
+fn edit_target prior fresh oldbay bay:bytes count adding -> transition
+  kind = token("group local container bay", fresh)?
+  if kind == 0 return 0
+  if kind == 4
+    guard count == 3 else deny
+  else
+    guard count == 2 else deny
+  if adding != 0 return 1
+  old = token("group local container bay", prior)?
+  guard old > 1, kind > 1 else deny
+  if old != kind return 2
+  if oldbay.len != bay.len return 2
+  i = 0
+  while i < bay.len
+    if oldbay[i]? != bay[i]? return 2
+    i++
+  return 1
+  deny:
+  return 0
+
+# A selection is not a launch capability. Compare it to the reloaded map
+# first. Local/container targets also require a second machine approval read.
+# 0 stale target, 1 load binding, 2 stale local, 3 stale container,
+# 4 use verified container, 5 use verified route.
+fn selection prior current oldbay bay:bytes reloaded exists container_same thread_same dir_same argv_same -> action
+  if prior != current return 0
+  if oldbay != bay return 0
+  k = token("local container bay group", prior)?
+  if k == 0 return 0
+  if k >= 3 return 5
+  if reloaded == 0 return 1
+  if k == 2
+    if exists == 0 return 3
+    if container_same == 0 return 3
+    return 4
+  guard exists != 0, thread_same != 0, dir_same != 0, argv_same != 0 else changed
+  return 5
+  changed:
+  return 2
+
+# Command execution owns the transaction order. Each host call is a bounded
+# effect on this invocation; a refusal ends the workflow before publication.
+# Host verb IDs are also used by the Go adapter's method dispatch.
+fn dispatch handle, name first:bytes count -> done
+  verb = token("init tui list bindings open enroll plan fork-map thread presenter container recipe bind-recipe bind unbind add import-folders rename reparent retarget remove", name)?
+  if verb == 0 return sm_service(handle, 0, verb)?
+  if verb in [1, 2, 4]
+    if count != 0 goto bad
+  if verb == 3
+    if count != 0
+      if count != 1 goto bad
+      yes = token("--json", first)?
+      if yes == 0 goto bad
+  if verb == 5
+    if count != 1 goto bad
+  if verb == 6
+    if count != 2 goto bad
+    yes = token("--fresh", first)?
+    if yes == 0 goto bad
+  if verb == 1 return sm_service(handle, 1, verb)?
+  if verb >= 7
+    if verb <= 11 return sm_service(handle, 2, verb)?
+    # Acquire the directory lock before loading either document. The host
+    # releases it on return from this native dispatch, including refusal.
+    locked = sm_service(handle, 3, verb)?
+    if locked == 0 return 0
+  loaded = sm_service(handle, 4, verb)?
+  if loaded == 0 return 0
+  if loaded == 2 return sm_service(handle, 5, verb)?
+  if verb <= 6
+    bound = sm_service(handle, 6, verb)?
+    if bound == 0 return 0
+    return sm_service(handle, 7, verb)?
+  change = sm_service(handle, 8, verb)?
+  if change <= 1 return change
+  valid = sm_service(handle, 9, verb)?
+  if valid == 0 return 0
+  if change == 3
+    revoked = sm_service(handle, 10, verb)?
+    if revoked == 0 return 0
+  saved = sm_service(handle, 11, verb)?
+  if saved == 0 return 0
+  return sm_service(handle, 12, verb)?
+  bad:
+  return sm_service(handle, 0, verb)?

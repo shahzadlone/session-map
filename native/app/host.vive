@@ -1,0 +1,4 @@
+places: word
+# One synchronous operator-owned host. No C address or borrowed byte span is
+# stored by the provider. Zero means refusal; the host retains its diagnostic.
+pub extern c noescape sm_service handle operation verb -> status = sm_app_service value
