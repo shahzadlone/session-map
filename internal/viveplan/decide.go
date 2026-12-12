@@ -30,6 +30,30 @@ const (
 	InspectContainer // Inspect the pinned runtime target; not permission to start it.
 )
 
+const (
+	RuntimeUnknown = iota
+	RuntimeRunning
+	RuntimeStopped
+	RuntimeMissing
+)
+
+const (
+	DecisionUnknown = iota
+	DecisionAttach
+	DecisionCold
+	DecisionMissing
+	DecisionBlocked
+)
+
+// ObserveBay reconciles runtime evidence and an opening decision for a
+// registered project. Unknown or contradictory reports never authorize a route.
+func ObserveBay(runtime, decision int) int {
+	if uint(runtime) >= uint(len(observations)) || uint(decision) >= uint(len(observations[0])) {
+		return StateUnverified
+	}
+	return int(observations[runtime][decision])
+}
+
 // Decide evaluates the checked Vive policy without loading a native library.
 // An out-of-domain kind cannot run anything. Unknown evidence is not proof
 // of absence; local and container decisions do not depend on Bay evidence.

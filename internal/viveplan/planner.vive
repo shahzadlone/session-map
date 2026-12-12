@@ -3,6 +3,17 @@ module planner;
 domain Kind = 0..3;
 domain State = 0..6;
 domain Action = 0..6;
+domain Runtime = 0..3;
+domain Decision = 0..4;
+
+// A registered Bay ID is not evidence of a usable disk. Verify only when
+// the runtime observation agrees with Bay's independent opening decision.
+pub observe_bay(runtime:Runtime, decision:Decision) -> State {
+  if runtime == 1 && decision == 1 { return 1; } // Running and attach.
+  if runtime == 2 && decision == 2 { return 2; } // Stopped and cold-open.
+  if runtime == 3 && decision == 3 { return 3; } // Both report missing disk.
+  return 6; // Unknown, blocked for another reason, or contradictory.
+}
 
 pub decide(kind:Kind, state:State, approved:Bool) -> Action {
   // Local unconfined requires a machine binding, never Bay evidence.

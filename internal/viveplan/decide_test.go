@@ -2,6 +2,25 @@ package viveplan
 
 import "testing"
 
+func TestObserveBay(t *testing.T) {
+	verified := map[[2]int]int{
+		{RuntimeRunning, DecisionAttach}:  StateRunning,
+		{RuntimeStopped, DecisionCold}:    StateStopped,
+		{RuntimeMissing, DecisionMissing}: StateMissingDisk,
+	}
+	for _, runtime := range []int{-1, RuntimeUnknown, RuntimeRunning, RuntimeStopped, RuntimeMissing, 257} {
+		for _, decision := range []int{-1, DecisionUnknown, DecisionAttach, DecisionCold, DecisionMissing, DecisionBlocked, 257} {
+			want, ok := verified[[2]int{runtime, decision}]
+			if !ok {
+				want = StateUnverified
+			}
+			if got := ObserveBay(runtime, decision); got != want {
+				t.Errorf("runtime %d, decision %d: got %d, want %d", runtime, decision, got, want)
+			}
+		}
+	}
+}
+
 func TestDecide(t *testing.T) {
 	for _, approved := range []bool{false, true} {
 		for _, tc := range []struct{ state, want int }{
